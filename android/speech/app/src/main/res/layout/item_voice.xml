@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One row in the voice settings voice list: selection indicator, voice name and its status. -->
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:background="?android:attr/selectableItemBackground"
+    android:gravity="center_vertical"
+    android:layout_height="wrap_content"
+    android:layout_width="match_parent"
+    android:minHeight="56dp"
+    android:orientation="horizontal">
+
+    <RadioButton
+        android:id="@+id/voice_selected"
+        android:clickable="false"
+        android:focusable="false"
+        android:importantForAccessibility="no"
+        android:layout_height="wrap_content"
+        android:layout_width="wrap_content" />
+
+    <LinearLayout
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:layout_width="0dp"
+        android:orientation="vertical"
+        android:paddingStart="8dp">
+        <TextView
+            android:id="@+id/voice_name"
+            android:layout_height="wrap_content"
+            android:layout_width="match_parent"
+            android:textSize="16sp" />
+        <TextView
+            android:id="@+id/voice_status"
+            android:layout_height="wrap_content"
+            android:layout_width="match_parent"
+            android:textSize="14sp" />
+    </LinearLayout>
+</LinearLayout>

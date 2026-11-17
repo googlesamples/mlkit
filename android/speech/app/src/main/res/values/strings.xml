@@ -124,4 +124,49 @@
     <string
         name="text_synthesis_error"
         description="Status text showing synthesis error code. [CHAR LIMIT=40]">Synthesis error: %1$d</string>
+    <string
+        name="button_voice_settings"
+        description="Content description for the button that opens the text-to-speech voice settings. [CHAR LIMIT=NONE]">Voice settings</string>
+    <string
+        name="title_voice_settings"
+        description="Title of the text-to-speech voice settings sheet. [CHAR LIMIT=30]">Voice settings</string>
+    <string
+        name="button_stop"
+        description="Text for the button that stops text-to-speech playback. [CHAR LIMIT=20]">Stop</string>
+    <string
+        name="text_status_idle"
+        description="Initial text-to-speech status text. [CHAR LIMIT=NONE]">Status: Idle</string>
+    <string
+        name="text_speech_stopped"
+        description="Status text shown after text-to-speech playback is stopped. [CHAR LIMIT=NONE]">Stopped</string>
+    <string
+        name="text_no_voice_selected"
+        description="Voice summary shown when no text-to-speech voice is selected. [CHAR LIMIT=NONE]">No voice selected</string>
+    <string
+        name="text_voice_summary"
+        description="One-line summary of the selected voice: voice name, language tag and download status. [CHAR LIMIT=NONE]">Voice: %1$s · %2$s · %3$s</string>
+    <string
+        name="label_voices"
+        description="Header for the list of text-to-speech voices. [CHAR LIMIT=30]">Voices</string>
+    <string
+        name="text_no_voices"
+        description="Shown when no text-to-speech voices are found for the locale. [CHAR LIMIT=NONE]">No voices found for this locale.</string>
+    <string
+        name="label_advanced"
+        description="Header for the advanced section of the voice settings. [CHAR LIMIT=30]">Advanced</string>
+    <string
+        name="text_voice_status_checking"
+        description="Voice status while its availability is being checked. [CHAR LIMIT=30]">Checking&#8230;</string>
+    <string
+        name="text_voice_status_downloaded"
+        description="Voice status: the voice model is on the device. [CHAR LIMIT=30]">Downloaded</string>
+    <string
+        name="text_voice_status_downloadable"
+        description="Voice status: the voice model can be downloaded. [CHAR LIMIT=30]">Not downloaded</string>
+    <string
+        name="text_voice_status_downloading"
+        description="Voice status: the voice model is downloading. [CHAR LIMIT=30]">Downloading</string>
+    <string
+        name="text_voice_status_unavailable"
+        description="Voice status: the voice model is not available on this device. [CHAR LIMIT=30]">Unavailable</string>
 </resources>

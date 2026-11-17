@@ -21,17 +21,20 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.util.Log
 import android.view.View
-import android.widget.AdapterView
+import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
 import android.widget.AutoCompleteTextView
 import android.widget.Button
-import android.widget.ListView
+import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.RadioButton
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.google.android.material.textfield.TextInputEditText
 import com.google.mlkit.genai.common.DownloadStatus
@@ -53,69 +56,52 @@ class TextToSpeechActivity : ComponentActivity() {
 
   private var speechSynthesizer: SpeechSynthesizer? = null
 
+  // Main screen: only what is needed to speak.
   private lateinit var inputText: TextInputEditText
-  private lateinit var submitButton: Button
-  private lateinit var queryVoicesButton: Button
-  private lateinit var playEarconButton: Button
+  private lateinit var speakButton: Button
+  private lateinit var stopButton: Button
+  private lateinit var voiceSummary: TextView
   private lateinit var statusText: TextView
   private lateinit var downloadProgressBar: ProgressBar
+
+  // Voice settings bottom sheet. It is created once and reused, so its state survives dismissal.
+  private lateinit var settingsSheet: BottomSheetDialog
   private lateinit var localeSpinner: AutoCompleteTextView
   private lateinit var earconSpinner: AutoCompleteTextView
+  private lateinit var playEarconButton: Button
   private lateinit var fallbackSwitch: SwitchMaterial
-  private lateinit var voicesListView: ListView
+  private lateinit var voicesEmptyText: TextView
+  // One item_voice row per entry in voicesList, in the same order.
+  private lateinit var voicesContainer: LinearLayout
 
   private var voicesList = emptyList<VoiceInfo>()
-  private lateinit var adapter: ArrayAdapter<String>
+  // Last known FeatureStatus of each voice in voicesList, keyed by voice name.
+  private val voiceStatuses = mutableMapOf<String, Int>()
   private var selectedVoice: VoiceInfo? = null
+  private var voiceSelectionInProgress = false
   // Locale of the last successful voice query. initSpeechSynthesizer() builds the client with it,
   // so toggling the fallback switch keeps the language the user is working in.
   private var currentLocale: Locale = Locale.US
   private var earconsMap = emptyMap<String, Uri>()
   private var downloadJob: Job? = null
+  private var queryVoicesJob: Job? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     setContentView(R.layout.activity_text_to_speech)
 
     inputText = findViewById(R.id.input_text)
-    submitButton = findViewById(R.id.submit_button)
-    queryVoicesButton = findViewById(R.id.query_voices_button)
-    playEarconButton = findViewById(R.id.play_earcon_button)
+    speakButton = findViewById(R.id.speak_button)
+    stopButton = findViewById(R.id.stop_button)
+    voiceSummary = findViewById(R.id.voice_summary)
     statusText = findViewById(R.id.status_text)
     downloadProgressBar = findViewById(R.id.download_progress_bar)
-    localeSpinner = findViewById(R.id.locale_spinner)
-    earconSpinner = findViewById(R.id.earcon_spinner)
-    fallbackSwitch = findViewById(R.id.switch_voice_fallback)
-    voicesListView = findViewById(R.id.voices_list_view)
 
     findViewById<View>(R.id.button_back).setOnClickListener { finish() }
+    findViewById<View>(R.id.button_voice_settings).setOnClickListener { showVoiceSettings() }
+    voiceSummary.setOnClickListener { showVoiceSettings() }
 
-    // Setup locale spinner
-    val localeAdapter =
-      ArrayAdapter.createFromResource(
-        this,
-        R.array.languages_array,
-        android.R.layout.simple_dropdown_item_1line,
-      )
-    localeSpinner.setAdapter(localeAdapter)
-    localeSpinner.setText(localeAdapter.getItem(0).toString(), false)
-
-    fallbackSwitch.setOnCheckedChangeListener { _, isChecked ->
-      initSpeechSynthesizer(voiceFallbackEnabled = isChecked)
-      statusText.text =
-        getString(
-          if (isChecked) R.string.text_fallback_enabled else R.string.text_fallback_disabled
-        )
-    }
-
-    // Setup ListView
-    adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, ArrayList<String>())
-    voicesListView.adapter = adapter
-    voicesListView.onItemClickListener = AdapterView.OnItemClickListener { _, _, position, _ ->
-      if (position < voicesList.size) {
-        onVoiceSelected(voicesList[position])
-      }
-    }
+    setupVoiceSettingsSheet()
 
     // Disable buttons until initialized
     setButtonsEnabled(false)
@@ -125,26 +111,71 @@ class TextToSpeechActivity : ComponentActivity() {
       setupEarconSpinner()
       initSpeechSynthesizer(fallbackSwitch.isChecked)
       setButtonsEnabled(true)
+      reloadVoices()
     }
 
-    submitButton.setOnClickListener { speakText() }
+    speakButton.setOnClickListener { speakText() }
+    stopButton.setOnClickListener { stopSpeaking() }
     playEarconButton.setOnClickListener { playEarcon() }
-    queryVoicesButton.setOnClickListener {
-      queryVoicesButton.isEnabled = false
-      lifecycleScope.launch {
-        try {
-          queryVoices()
-        } finally {
-          queryVoicesButton.isEnabled = true
-        }
-      }
-    }
   }
 
   override fun onDestroy() {
     super.onDestroy()
+    settingsSheet.dismiss()
     downloadJob?.cancel()
     speechSynthesizer?.close()
+  }
+
+  /** Builds the voice settings sheet. Every change in it applies immediately. */
+  private fun setupVoiceSettingsSheet() {
+    val sheetView = View.inflate(this, R.layout.sheet_voice_settings, null)
+    settingsSheet = BottomSheetDialog(this)
+    settingsSheet.setContentView(sheetView)
+    settingsSheet.behavior.skipCollapsed = true
+
+    localeSpinner = sheetView.findViewById(R.id.locale_spinner)
+    earconSpinner = sheetView.findViewById(R.id.earcon_spinner)
+    playEarconButton = sheetView.findViewById(R.id.play_earcon_button)
+    fallbackSwitch = sheetView.findViewById(R.id.switch_voice_fallback)
+    voicesEmptyText = sheetView.findViewById(R.id.voices_empty_text)
+
+    // Setup locale spinner. Picking a locale, or typing a language tag and pressing done, reloads
+    // the voices.
+    val localeAdapter =
+      ArrayAdapter.createFromResource(
+        this,
+        R.array.languages_array,
+        android.R.layout.simple_dropdown_item_1line,
+      )
+    localeSpinner.setAdapter(localeAdapter)
+    localeSpinner.setText(localeAdapter.getItem(0).toString(), false)
+    localeSpinner.setOnItemClickListener { _, _, _, _ -> reloadVoices() }
+    localeSpinner.setOnEditorActionListener { _, actionId, _ ->
+      if (actionId == EditorInfo.IME_ACTION_DONE) {
+        reloadVoices()
+      }
+      false // Let the default handling hide the keyboard.
+    }
+
+    fallbackSwitch.setOnCheckedChangeListener { _, isChecked ->
+      initSpeechSynthesizer(voiceFallbackEnabled = isChecked)
+      statusText.text =
+        getString(
+          if (isChecked) R.string.text_fallback_enabled else R.string.text_fallback_disabled
+        )
+    }
+
+    voicesContainer = sheetView.findViewById(R.id.voices_list)
+  }
+
+  private fun showVoiceSettings() {
+    settingsSheet.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+    settingsSheet.show()
+  }
+
+  private fun reloadVoices() {
+    queryVoicesJob?.cancel()
+    queryVoicesJob = lifecycleScope.launch { queryVoices() }
   }
 
   private suspend fun queryVoices() {
@@ -174,25 +205,82 @@ class TextToSpeechActivity : ComponentActivity() {
 
     currentLocale = selectedLocale
     voicesList = speechSynthesizer?.getSupportedVoices(selectedLocale) ?: emptyList()
-    adapter.clear()
-    adapter.addAll(voicesList.map { it.name })
-    adapter.notifyDataSetChanged()
+    voiceStatuses.clear()
+    selectedVoice = null // Reset selected voice
+    showVoiceRows()
+    updateVoiceSummary()
 
     statusText.text = getString(R.string.text_found_voices, voicesList.size, languageTag)
-    selectedVoice = null // Reset selected voice
+
+    // Fill in each voice's status. Skip voices whose status was already set meanwhile, e.g. by
+    // selecting one and starting its download.
+    for (voice in voicesList) {
+      val status = speechSynthesizer?.checkStatus(voice)?.status ?: FeatureStatus.UNAVAILABLE
+      if (voice.name !in voiceStatuses) {
+        setVoiceStatus(voice, status)
+      }
+    }
   }
 
   private fun onVoiceSelected(voice: VoiceInfo) {
+    if (voiceSelectionInProgress) {
+      return
+    }
     selectedVoice = voice
+    bindAllVoiceRows()
+    updateVoiceSummary()
     statusText.text = getString(R.string.text_selected_voice, voice.name)
-    voicesListView.isEnabled = false
+    voiceSelectionInProgress = true
     lifecycleScope.launch {
       try {
         checkFeatureStatusAndDownload(voice)
       } finally {
-        voicesListView.isEnabled = true
+        voiceSelectionInProgress = false
       }
     }
+  }
+
+  /** Records [status] for [voice] and refreshes the views showing it. */
+  private fun setVoiceStatus(voice: VoiceInfo, status: Int) {
+    voiceStatuses[voice.name] = status
+    val position = voicesList.indexOfFirst { it.name == voice.name }
+    if (position >= 0 && position < voicesContainer.childCount) {
+      bindVoiceRow(voicesContainer.getChildAt(position), voicesList[position])
+    }
+    if (voice.name == selectedVoice?.name) {
+      updateVoiceSummary()
+    }
+  }
+
+  private fun updateVoiceSummary() {
+    val voice = selectedVoice
+    voiceSummary.text =
+      if (voice == null) {
+        getString(R.string.text_no_voice_selected)
+      } else {
+        getString(
+          R.string.text_voice_summary,
+          voice.name,
+          voice.locale.toLanguageTag(),
+          voiceStatusLabel(voiceStatuses[voice.name]),
+        )
+      }
+  }
+
+  private fun voiceStatusLabel(status: Int?): String =
+    getString(
+      when (status) {
+        FeatureStatus.AVAILABLE -> R.string.text_voice_status_downloaded
+        FeatureStatus.DOWNLOADABLE -> R.string.text_voice_status_downloadable
+        FeatureStatus.DOWNLOADING -> R.string.text_voice_status_downloading
+        FeatureStatus.UNAVAILABLE -> R.string.text_voice_status_unavailable
+        else -> R.string.text_voice_status_checking
+      }
+    )
+
+  private fun stopSpeaking() {
+    speechSynthesizer?.stop()
+    statusText.text = getString(R.string.text_speech_stopped)
   }
 
   private fun speakText() {
@@ -205,11 +293,13 @@ class TextToSpeechActivity : ComponentActivity() {
     if (voiceInfo == null) {
       Toast.makeText(this@TextToSpeechActivity, "Please select a voice first", Toast.LENGTH_SHORT)
         .show()
+      showVoiceSettings()
       return
     }
 
     lifecycleScope.launch {
-      val status = speechSynthesizer?.checkStatus(voiceInfo) ?: FeatureStatus.UNAVAILABLE
+      val status = speechSynthesizer?.checkStatus(voiceInfo)?.status ?: FeatureStatus.UNAVAILABLE
+      setVoiceStatus(voiceInfo, status)
       when (status) {
         FeatureStatus.AVAILABLE -> {
           inputText.setText("")
@@ -291,20 +381,19 @@ class TextToSpeechActivity : ComponentActivity() {
               TextToSpeech.ERROR_INVALID_REQUEST -> "Synthesis error: Invalid request (-8)"
               else -> getString(R.string.text_synthesis_error, response.errorCode)
             }
-          Toast.makeText(
-              this@TextToSpeechActivity,
-              errorMessage,
-              Toast.LENGTH_LONG,
-            )
-            .show()
+          Toast.makeText(this@TextToSpeechActivity, errorMessage, Toast.LENGTH_LONG).show()
           statusText.text = errorMessage
         }
+        // Other responses (e.g. word ranges in newer SDKs) are not used here. Uses `else` rather
+        // than naming them so this also compiles against SDK versions without them.
+        else -> {}
       }
     }
   }
 
   private suspend fun checkFeatureStatusAndDownload(voiceInfo: VoiceInfo) {
-    val status = speechSynthesizer?.checkStatus(voiceInfo) ?: FeatureStatus.UNAVAILABLE
+    val status = speechSynthesizer?.checkStatus(voiceInfo)?.status ?: FeatureStatus.UNAVAILABLE
+    setVoiceStatus(voiceInfo, status)
     when (status) {
       FeatureStatus.AVAILABLE -> {
         downloadProgressBar.visibility = View.GONE
@@ -329,6 +418,7 @@ class TextToSpeechActivity : ComponentActivity() {
   private fun startVoiceDownload(voiceInfo: VoiceInfo) {
     downloadJob?.cancel()
     downloadJob = lifecycleScope.launch {
+      setVoiceStatus(voiceInfo, FeatureStatus.DOWNLOADING)
       downloadProgressBar.visibility = View.VISIBLE
       downloadProgressBar.isIndeterminate = true
       statusText.text = getString(R.string.text_download_started)
@@ -364,6 +454,7 @@ class TextToSpeechActivity : ComponentActivity() {
           }
           is DownloadStatus.DownloadFailed -> {
             downloadProgressBar.visibility = View.GONE
+            setVoiceStatus(voiceInfo, FeatureStatus.DOWNLOADABLE)
             Toast.makeText(
                 this@TextToSpeechActivity,
                 "Download failed: ${downloadStatus.e.message}",
@@ -376,6 +467,7 @@ class TextToSpeechActivity : ComponentActivity() {
             downloadProgressBar.isIndeterminate = false
             downloadProgressBar.progress = 100
             downloadProgressBar.visibility = View.GONE
+            setVoiceStatus(voiceInfo, FeatureStatus.AVAILABLE)
             Toast.makeText(
                 this@TextToSpeechActivity,
                 "Download completed! Voice is ready.",
@@ -442,15 +534,18 @@ class TextToSpeechActivity : ComponentActivity() {
               .show()
             statusText.text = getString(R.string.text_earcon_error, response.errorCode)
           }
+          // Earcons have no text, so word ranges (in newer SDKs) never arrive here.
+          else -> {}
         }
       }
     }
   }
 
   private fun setButtonsEnabled(enabled: Boolean) {
-    submitButton.isEnabled = enabled
+    speakButton.isEnabled = enabled
+    stopButton.isEnabled = enabled
     playEarconButton.isEnabled = enabled
-    queryVoicesButton.isEnabled = enabled
+    localeSpinner.isEnabled = enabled
     fallbackSwitch.isEnabled = enabled
   }
 
@@ -483,6 +578,31 @@ class TextToSpeechActivity : ComponentActivity() {
           }
         }
       )
+  }
+
+  /** Rebuilds the voice list in the settings sheet from [voicesList]. */
+  private fun showVoiceRows() {
+    voicesContainer.removeAllViews()
+    for (voice in voicesList) {
+      val row = layoutInflater.inflate(R.layout.item_voice, voicesContainer, false)
+      row.setOnClickListener { onVoiceSelected(voice) }
+      bindVoiceRow(row, voice)
+      voicesContainer.addView(row)
+    }
+    voicesEmptyText.visibility = if (voicesList.isEmpty()) View.VISIBLE else View.GONE
+  }
+
+  private fun bindAllVoiceRows() {
+    for (i in 0 until minOf(voicesList.size, voicesContainer.childCount)) {
+      bindVoiceRow(voicesContainer.getChildAt(i), voicesList[i])
+    }
+  }
+
+  /** Shows [voice]'s name, status and whether it is selected in [row]. */
+  private fun bindVoiceRow(row: View, voice: VoiceInfo) {
+    row.findViewById<TextView>(R.id.voice_name).text = voice.name
+    row.findViewById<TextView>(R.id.voice_status).text = voiceStatusLabel(voiceStatuses[voice.name])
+    row.findViewById<RadioButton>(R.id.voice_selected).isChecked = voice.name == selectedVoice?.name
   }
 
   companion object {
