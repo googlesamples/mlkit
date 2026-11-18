@@ -24,7 +24,6 @@ import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.common.StreamingCallback
 import com.google.mlkit.genai.demo.ContentItem
 import com.google.mlkit.genai.demo.R
-import com.google.mlkit.genai.prompt.CountTokensResponse
 import com.google.mlkit.genai.summarization.Summarization
 import com.google.mlkit.genai.summarization.SummarizationRequest
 import com.google.mlkit.genai.summarization.Summarizer
@@ -32,7 +31,6 @@ import com.google.mlkit.genai.summarization.SummarizerOptions
 import com.google.mlkit.genai.summarization.SummarizerOptions.InputType
 import com.google.mlkit.genai.summarization.SummarizerOptions.Language
 import com.google.mlkit.genai.summarization.SummarizerOptions.OutputType
-import kotlinx.coroutines.flow.map
 
 /** Demonstrates the Summarization API usage. */
 class SummarizationActivity : TextInputBaseActivity() {
@@ -141,13 +139,5 @@ class SummarizationActivity : TextInputBaseActivity() {
         .build()
     summarizer = Summarization.getClient(options)
     resetProcessor()
-  }
-
-  override suspend fun countTokens(request: ContentItem.TextItem): CountTokensResponse {
-    throw UnsupportedOperationException("Not supported")
-  }
-
-  override suspend fun getTokenLimit(): Int {
-    throw UnsupportedOperationException("Not supported")
   }
 }

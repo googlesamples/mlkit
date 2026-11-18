@@ -721,8 +721,11 @@ class SemanticSearchHelper(
      * List of preferred model signature substrings to select on device. When searching available
      * embedding models, models matching these signatures in priority order are selected before
      * falling back to any available default model.
+     *
+     * Prefers multimodal models (such as `embedding_gemma_v2`, supporting both text and image
+     * embeddings) over text-only models (such as `embedding_gemma_v1`).
      */
-    private val PREFERRED_MODEL_SIGNATURES = listOf("embedding_gemma_v1")
+    internal val PREFERRED_MODEL_SIGNATURES = listOf("embedding_gemma_v2", "embedding_gemma_v1")
 
     /**
      * Resolves the default embedding model available on device. Prefers models matching
@@ -766,9 +769,9 @@ class SemanticSearchHelper(
 
     /**
      * Selects the preferred embedding model from [models] matching [PREFERRED_MODEL_SIGNATURES] in
-     * priority order, closing all other unselected models cleanly.
+     * priority order, falling back to the first available model if none match.
      */
-    private suspend fun selectPreferredModel(models: List<EmbeddingModel>): EmbeddingModel? {
+    internal suspend fun selectPreferredModel(models: List<EmbeddingModel>): EmbeddingModel? {
       if (models.isEmpty()) return null
       val modelSignatures = models.map { model ->
         val sig =

@@ -24,14 +24,12 @@ import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.common.StreamingCallback
 import com.google.mlkit.genai.demo.ContentItem
 import com.google.mlkit.genai.demo.R
-import com.google.mlkit.genai.prompt.CountTokensResponse
 import com.google.mlkit.genai.rewriting.Rewriter
 import com.google.mlkit.genai.rewriting.RewriterOptions
 import com.google.mlkit.genai.rewriting.RewriterOptions.Language
 import com.google.mlkit.genai.rewriting.RewriterOptions.OutputType
 import com.google.mlkit.genai.rewriting.Rewriting
 import com.google.mlkit.genai.rewriting.RewritingRequest
-import kotlinx.coroutines.flow.map
 
 /** Demonstrates the Rewriting API usage. */
 class RewritingActivity : TextInputBaseActivity() {
@@ -137,13 +135,5 @@ class RewritingActivity : TextInputBaseActivity() {
       RewriterOptions.builder(this).setOutputType(outputType).setLanguage(language).build()
     rewriter = Rewriting.getClient(options)
     resetProcessor()
-  }
-
-  override suspend fun countTokens(request: ContentItem.TextItem): CountTokensResponse {
-    throw UnsupportedOperationException("Not supported")
-  }
-
-  override suspend fun getTokenLimit(): Int {
-    throw UnsupportedOperationException("Not supported")
   }
 }

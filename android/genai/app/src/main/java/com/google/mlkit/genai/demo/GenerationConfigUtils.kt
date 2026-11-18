@@ -169,6 +169,19 @@ object GenerationConfigUtils {
   }
 
   @JvmStatic
+  fun getUseAppFunctionTools(context: Context): Boolean {
+    return PreferenceManager.getDefaultSharedPreferences(context)
+      .getBoolean(context.getString(R.string.pref_key_use_app_function_tools), false)
+  }
+
+  @JvmStatic
+  fun setUseAppFunctionTools(context: Context, useAppFunctionTools: Boolean) {
+    PreferenceManager.getDefaultSharedPreferences(context).edit {
+      putBoolean(context.getString(R.string.pref_key_use_app_function_tools), useAppFunctionTools)
+    }
+  }
+
+  @JvmStatic
   fun getUseStreaming(context: Context): Boolean {
     return PreferenceManager.getDefaultSharedPreferences(context)
       .getBoolean(context.getString(R.string.pref_key_use_streaming), true)

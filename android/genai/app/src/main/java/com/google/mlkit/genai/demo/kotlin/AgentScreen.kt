@@ -106,18 +106,37 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.mlkit.genai.demo.R
 import com.google.mlkit.genai.demo.kotlin.repository.AgentConfig
 import com.google.mlkit.genai.demo.kotlin.repository.AgentToolMode
+import com.google.mlkit.genai.demo.kotlin.repository.HistoryCompactionMode
+import com.google.mlkit.genai.demo.kotlin.repository.HistoryCompactionTrigger
 import com.google.mlkit.genai.demo.kotlin.viewmodel.AgentTimelineItem
 import com.google.mlkit.genai.demo.kotlin.viewmodel.AgentViewModel
 import com.google.mlkit.genai.demo.kotlin.viewmodel.PendingToolConfirmation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private const val TIMELINE_BOTTOM_ANCHOR_KEY = "__timeline_bottom_anchor__"
+
+internal data class TimelineAutoScrollTarget(val index: Int, val animate: Boolean)
+
+internal fun computeTimelineAutoScrollTarget(
+  timeline: List<AgentTimelineItem>
+): TimelineAutoScrollTarget? {
+  val lastItem = timeline.lastOrNull() ?: return null
+  val isStreamingMessage = lastItem is AgentTimelineItem.AgentMessage && lastItem.isStreaming
+  // Target index `timeline.size` corresponds to `TIMELINE_BOTTOM_ANCHOR_KEY` placed immediately
+  // after `items(activeTimeline)` in the LazyColumn, ensuring tall multi-paragraph responses scroll
+  // their bottom metadata footer into view.
+  return TimelineAutoScrollTarget(index = timeline.size, animate = !isStreamingMessage)
+}
+
 /**
  * Main Jetpack Compose screen for the ML Kit GenAI Agent API demo.
  *
  * Showcases:
  * - Multi-turn stateful sessions (`AgentRunner.getOrCreateSession`, `deleteSession`,
- *   `clearAllSessions`) and ephemeral single-turn execution (`AgentRunner.runSingleTurnAsync`).
+ *   `clearAllSessions`), conversation history persistence (`AgentSessionStore`,
+ *   `AgentSession.getHistory`), history compaction (`AgentCompactionConfig`), and ephemeral
+ *   single-turn execution (`AgentRunner.runSingleTurnAsync`).
  * - Real-time `Flow<AgentEvent>` timeline rendering `AgentEvent.ToolCall`,
  *   `AgentEvent.ToolResponse`, and streaming `AgentEvent.TextMessage` chunks.
  * - Android `@AppFunction` Fast Path (`enableAppFunctions` / `addAppFunctionIds`) and Advanced
@@ -162,8 +181,12 @@ fun AgentScreen(viewModel: AgentViewModel, onBack: () -> Unit, modifier: Modifie
     )
 
   LaunchedEffect(activeTimeline.size, activeTimeline.lastOrNull()) {
-    if (activeTimeline.isNotEmpty()) {
-      listState.animateScrollToItem(activeTimeline.lastIndex)
+    computeTimelineAutoScrollTarget(activeTimeline)?.let { target ->
+      if (target.animate) {
+        listState.animateScrollToItem(target.index)
+      } else {
+        listState.scrollToItem(target.index)
+      }
     }
   }
 
@@ -205,7 +228,7 @@ fun AgentScreen(viewModel: AgentViewModel, onBack: () -> Unit, modifier: Modifie
               contentDescription = "View AppFunction Sandbox State",
             )
           }
-          IconButton(onClick = { viewModel.openConfigDialog() }) {
+          IconButton(onClick = { viewModel.openConfigDialog() }, enabled = !isGenerating) {
             Icon(
               imageVector = Icons.Default.Settings,
               contentDescription = "Agent & Runner Settings",
@@ -235,12 +258,20 @@ fun AgentScreen(viewModel: AgentViewModel, onBack: () -> Unit, modifier: Modifie
         sessions = sessions,
         currentSessionId = currentSessionId,
         isSingleTurnMode = isSingleTurnMode,
+        isGenerating = isGenerating,
         toolMode = agentConfig.toolMode,
+        historyCompactionMode = agentConfig.historyCompactionMode,
+        compactionTrigger = agentConfig.compactionTrigger,
+        compactionInterval = agentConfig.compactionInterval,
+        compactionOverlapSize = agentConfig.compactionOverlapSize,
+        tokenThreshold = agentConfig.tokenThreshold,
+        eventRetentionSize = agentConfig.eventRetentionSize,
         onToggleSingleTurn = { viewModel.setSingleTurnMode(it) },
         onSelectSession = { viewModel.selectSession(it) },
         onNewSession = { viewModel.createNewSession() },
         onDeleteCurrentSession = { viewModel.deleteCurrentSession() },
         onClearAllSessions = { viewModel.clearAllSessions() },
+        onSelectCompactionMode = { viewModel.setHistoryCompactionMode(it) },
         onOpenConfig = { viewModel.openConfigDialog() },
       )
 
@@ -281,7 +312,14 @@ fun AgentScreen(viewModel: AgentViewModel, onBack: () -> Unit, modifier: Modifie
           modifier = Modifier.weight(1f).fillMaxWidth(),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          items(items = activeTimeline, key = { it.id }) { item -> AgentTimelineCard(item = item) }
+          items(items = activeTimeline, key = { it.id }) { item ->
+            AgentTimelineCard(
+              item = item,
+            )
+          }
+          item(key = TIMELINE_BOTTOM_ANCHOR_KEY) {
+            Spacer(modifier = Modifier.height(1.dp))
+          }
         }
       }
 
@@ -336,6 +374,17 @@ fun AgentScreen(viewModel: AgentViewModel, onBack: () -> Unit, modifier: Modifie
           }
         }
       },
+      dismissButton = {
+        TextButton(onClick = { viewModel.clearPrefixCaches() }) {
+          Icon(
+            imageVector = Icons.Default.Delete,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text("Clear Prefix Cache")
+        }
+      },
       confirmButton = {
         TextButton(onClick = { viewModel.dismissToolsSchemaDialog() }) { Text("Close") }
       },
@@ -380,12 +429,20 @@ private fun AgentSessionAndModeHeader(
   sessions: List<String>,
   currentSessionId: String,
   isSingleTurnMode: Boolean,
+  isGenerating: Boolean,
   toolMode: AgentToolMode,
+  historyCompactionMode: HistoryCompactionMode,
+  compactionTrigger: HistoryCompactionTrigger,
+  compactionInterval: Int,
+  compactionOverlapSize: Int,
+  tokenThreshold: Int,
+  eventRetentionSize: Int,
   onToggleSingleTurn: (Boolean) -> Unit,
   onSelectSession: (String) -> Unit,
   onNewSession: () -> Unit,
   onDeleteCurrentSession: () -> Unit,
   onClearAllSessions: () -> Unit,
+  onSelectCompactionMode: (HistoryCompactionMode) -> Unit,
   onOpenConfig: () -> Unit,
 ) {
   Column(modifier = Modifier.fillMaxWidth()) {
@@ -394,17 +451,25 @@ private fun AgentSessionAndModeHeader(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-      AssistChip(
-        onClick = onOpenConfig,
-        label = { Text(text = toolMode.displayName, style = MaterialTheme.typography.labelSmall) },
-        leadingIcon = {
-          Icon(
-            imageVector = Icons.Default.Settings,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-          )
-        },
-      )
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        AssistChip(
+          onClick = onOpenConfig,
+          enabled = !isGenerating,
+          label = {
+            Text(text = toolMode.displayName, style = MaterialTheme.typography.labelSmall)
+          },
+          leadingIcon = {
+            Icon(
+              imageVector = Icons.Default.Settings,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+          },
+        )
+      }
 
       Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
@@ -412,7 +477,11 @@ private fun AgentSessionAndModeHeader(
           style = MaterialTheme.typography.labelMedium,
           modifier = Modifier.padding(end = 6.dp),
         )
-        Switch(checked = isSingleTurnMode, onCheckedChange = onToggleSingleTurn)
+        Switch(
+          checked = isSingleTurnMode,
+          onCheckedChange = onToggleSingleTurn,
+          enabled = !isGenerating,
+        )
       }
     }
 
@@ -427,6 +496,7 @@ private fun AgentSessionAndModeHeader(
           FilterChip(
             selected = selected,
             onClick = { onSelectSession(sessionId) },
+            enabled = !isGenerating,
             label = { Text(sessionId, style = MaterialTheme.typography.labelSmall) },
             leadingIcon =
               if (selected) {
@@ -445,6 +515,7 @@ private fun AgentSessionAndModeHeader(
 
         AssistChip(
           onClick = onNewSession,
+          enabled = !isGenerating,
           label = { Text("New Session", style = MaterialTheme.typography.labelSmall) },
           leadingIcon = {
             Icon(
@@ -457,6 +528,7 @@ private fun AgentSessionAndModeHeader(
 
         AssistChip(
           onClick = onDeleteCurrentSession,
+          enabled = !isGenerating,
           label = { Text("Delete Session", style = MaterialTheme.typography.labelSmall) },
           leadingIcon = {
             Icon(
@@ -469,8 +541,54 @@ private fun AgentSessionAndModeHeader(
 
         AssistChip(
           onClick = onClearAllSessions,
+          enabled = !isGenerating,
           label = { Text("Clear All", style = MaterialTheme.typography.labelSmall) },
         )
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Text(
+          text = "History Compaction:",
+          style = MaterialTheme.typography.labelSmall,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (mode in HistoryCompactionMode.entries) {
+          val selected = mode == historyCompactionMode
+          val chipText =
+            if (selected && mode != HistoryCompactionMode.NONE) {
+              when (compactionTrigger) {
+                HistoryCompactionTrigger.TURN_INTERVAL ->
+                  "${mode.shortLabel} (${compactionInterval}t, overlap $compactionOverlapSize)"
+                HistoryCompactionTrigger.TOKEN_THRESHOLD ->
+                  "${mode.shortLabel} (≥${tokenThreshold} tok, keep $eventRetentionSize)"
+              }
+            } else {
+              mode.shortLabel
+            }
+          FilterChip(
+            selected = selected,
+            onClick = { onSelectCompactionMode(mode) },
+            enabled = !isGenerating,
+            label = { Text(chipText, style = MaterialTheme.typography.labelSmall) },
+            leadingIcon =
+              if (selected) {
+                {
+                  Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                  )
+                }
+              } else {
+                null
+              },
+          )
+        }
       }
     }
   }
@@ -492,7 +610,9 @@ private fun SamplePromptRow(onSelectSample: (String) -> Unit) {
 }
 
 @Composable
-private fun AgentTimelineCard(item: AgentTimelineItem) {
+private fun AgentTimelineCard(
+  item: AgentTimelineItem,
+) {
   when (item) {
     is AgentTimelineItem.UserPrompt -> {
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -509,9 +629,17 @@ private fun AgentTimelineCard(item: AgentTimelineItem) {
               fontWeight = FontWeight.Bold,
               color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
-            item.imageUri?.let { uri ->
+            if (item.imageUri != null) {
               Spacer(modifier = Modifier.height(6.dp))
-              AgentUriThumbnail(uri = uri, modifier = Modifier.size(96.dp))
+              AgentUriThumbnail(uri = item.imageUri, modifier = Modifier.size(96.dp))
+            } else if (item.imageBitmap != null) {
+              Spacer(modifier = Modifier.height(6.dp))
+              Image(
+                bitmap = item.imageBitmap.asImageBitmap(),
+                contentDescription = stringResource(R.string.attached_image),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(96.dp).clip(RoundedCornerShape(8.dp)),
+              )
             }
             Spacer(modifier = Modifier.height(4.dp))
             SelectionContainer {
@@ -630,18 +758,22 @@ private fun AgentTimelineCard(item: AgentTimelineItem) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
-            if (item.firstTokenLatencyMs != null || item.totalLatencyMs != null) {
+            val metadataParts = buildList {
+              if (item.firstTokenLatencyMs != null && item.totalLatencyMs != null) {
+                add("TTFT: ${item.firstTokenLatencyMs} ms • Total: ${item.totalLatencyMs} ms")
+              } else if (item.firstTokenLatencyMs != null) {
+                add("TTFT: ${item.firstTokenLatencyMs} ms (streaming...)")
+              } else if (item.totalLatencyMs != null) {
+                add("Total: ${item.totalLatencyMs} ms")
+              }
+              if (item.historyMessageCount != null) {
+                add("getHistory(): ${item.historyMessageCount} msgs")
+              }
+            }
+            if (metadataParts.isNotEmpty()) {
               Spacer(modifier = Modifier.height(6.dp))
-              val latencyLabel =
-                if (item.firstTokenLatencyMs != null && item.totalLatencyMs != null) {
-                  "TTFT: ${item.firstTokenLatencyMs} ms • Total: ${item.totalLatencyMs} ms"
-                } else if (item.firstTokenLatencyMs != null) {
-                  "TTFT: ${item.firstTokenLatencyMs} ms (streaming...)"
-                } else {
-                  "Total: ${item.totalLatencyMs} ms"
-                }
               Text(
-                text = latencyLabel,
+                text = metadataParts.joinToString(" • "),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
               )
@@ -808,9 +940,22 @@ private fun AgentConfigDialog(
   var agentName by remember { mutableStateOf(initialConfig.agentName) }
   var instructions by remember { mutableStateOf(initialConfig.instructions) }
   var maxTurnsText by remember { mutableStateOf(initialConfig.maxTurns.toString()) }
+  var enablePersistence by remember { mutableStateOf(initialConfig.enableSessionPersistence) }
   var selectedMode by remember { mutableStateOf(initialConfig.toolMode) }
   var scopedIds by remember { mutableStateOf(initialConfig.scopedFunctionIds.toSet()) }
   var hitlNames by remember { mutableStateOf(initialConfig.hitlToolNames) }
+  var selectedCompactionMode by remember { mutableStateOf(initialConfig.historyCompactionMode) }
+  var selectedCompactionTrigger by remember { mutableStateOf(initialConfig.compactionTrigger) }
+  var compactionIntervalText by remember {
+    mutableStateOf(initialConfig.compactionInterval.toString())
+  }
+  var compactionOverlapText by remember {
+    mutableStateOf(initialConfig.compactionOverlapSize.toString())
+  }
+  var tokenThresholdText by remember { mutableStateOf(initialConfig.tokenThreshold.toString()) }
+  var eventRetentionSizeText by remember {
+    mutableStateOf(initialConfig.eventRetentionSize.toString())
+  }
   var temperatureText by remember { mutableStateOf(initialConfig.temperature?.toString() ?: "") }
   var topKText by remember { mutableStateOf(initialConfig.topK?.toString() ?: "") }
   var maxOutputTokensText by remember {
@@ -850,6 +995,26 @@ private fun AgentConfigDialog(
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
         )
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+              text = "Persist Conversation History",
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+              text = "Agent.Builder.setSessionStore (SharedPreferences)",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(checked = enablePersistence, onCheckedChange = { enablePersistence = it })
+        }
 
         HorizontalDivider()
         Text(
@@ -914,6 +1079,110 @@ private fun AgentConfigDialog(
 
         HorizontalDivider()
         Text(
+          text = "History Compaction (Agent.Builder.setCompactionConfig)",
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
+        )
+
+        for (compactionMode in HistoryCompactionMode.entries) {
+          Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(
+              selected = selectedCompactionMode == compactionMode,
+              onClick = {
+                selectedCompactionMode = compactionMode
+                if (compactionMode == HistoryCompactionMode.SLIDING_WINDOW) {
+                  val currentInterval =
+                    compactionIntervalText.trim().toIntOrNull()
+                      ?: AgentConfig.DEFAULT_COMPACTION_INTERVAL
+                  val currentOverlap = compactionOverlapText.trim().toIntOrNull() ?: 0
+                  if (currentOverlap == 0 && currentInterval > 1) {
+                    compactionOverlapText = "1"
+                  }
+                } else if (compactionMode == HistoryCompactionMode.SUMMARIZATION) {
+                  compactionOverlapText = "0"
+                }
+              },
+            )
+            Column(modifier = Modifier.padding(start = 4.dp)) {
+              Text(text = compactionMode.displayName, style = MaterialTheme.typography.bodyMedium)
+              Text(
+                text = compactionMode.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+        }
+
+        if (selectedCompactionMode != HistoryCompactionMode.NONE) {
+          Text(
+            text = "Compaction Trigger",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+          )
+          for (trigger in HistoryCompactionTrigger.entries) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              RadioButton(
+                selected = selectedCompactionTrigger == trigger,
+                onClick = { selectedCompactionTrigger = trigger },
+              )
+              Column(modifier = Modifier.padding(start = 4.dp)) {
+                Text(text = trigger.displayName, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                  text = trigger.subtitle,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
+
+          if (selectedCompactionTrigger == HistoryCompactionTrigger.TURN_INTERVAL) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              OutlinedTextField(
+                value = compactionIntervalText,
+                onValueChange = { compactionIntervalText = it },
+                label = { Text("Interval (Turns)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+              )
+              OutlinedTextField(
+                value = compactionOverlapText,
+                onValueChange = { compactionOverlapText = it },
+                label = { Text("Overlap Turns") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+              )
+            }
+          } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              OutlinedTextField(
+                value = tokenThresholdText,
+                onValueChange = { tokenThresholdText = it },
+                label = { Text("Token Threshold") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+              )
+              OutlinedTextField(
+                value = eventRetentionSizeText,
+                onValueChange = { eventRetentionSizeText = it },
+                label = { Text("Retained Events") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+              )
+            }
+          }
+        }
+
+        HorizontalDivider()
+        Text(
           text = "AgentRunner Sampling Parameters (Optional)",
           style = MaterialTheme.typography.titleSmall,
           fontWeight = FontWeight.SemiBold,
@@ -959,6 +1228,24 @@ private fun AgentConfigDialog(
         onClick = {
           val maxTurns =
             maxTurnsText.toIntOrNull()?.coerceAtLeast(1) ?: AgentConfig.DEFAULT_MAX_TURNS
+          val compactionInterval =
+            compactionIntervalText.trim().toIntOrNull()?.coerceAtLeast(1)
+              ?: AgentConfig.DEFAULT_COMPACTION_INTERVAL
+          val rawOverlap =
+            compactionOverlapText.trim().toIntOrNull()?.coerceAtLeast(0)
+              ?: AgentConfig.DEFAULT_COMPACTION_OVERLAP_SIZE
+          val compactionOverlap =
+            if (selectedCompactionMode == HistoryCompactionMode.SLIDING_WINDOW) {
+              rawOverlap.coerceIn(0, (compactionInterval - 1).coerceAtLeast(0))
+            } else {
+              rawOverlap
+            }
+          val tokenThreshold =
+            tokenThresholdText.trim().toIntOrNull()?.coerceAtLeast(1)
+              ?: AgentConfig.DEFAULT_TOKEN_THRESHOLD
+          val eventRetentionSize =
+            eventRetentionSizeText.trim().toIntOrNull()?.coerceAtLeast(1)
+              ?: AgentConfig.DEFAULT_EVENT_RETENTION_SIZE
           val temp = temperatureText.trim().toFloatOrNull()
           val topK = topKText.trim().toIntOrNull()
           val maxTokens = maxOutputTokensText.trim().toIntOrNull()
@@ -970,6 +1257,13 @@ private fun AgentConfigDialog(
               toolMode = selectedMode,
               scopedFunctionIds = scopedIds.toList(),
               hitlToolNames = hitlNames,
+              enableSessionPersistence = enablePersistence,
+              historyCompactionMode = selectedCompactionMode,
+              compactionTrigger = selectedCompactionTrigger,
+              compactionInterval = compactionInterval,
+              compactionOverlapSize = compactionOverlap,
+              tokenThreshold = tokenThreshold,
+              eventRetentionSize = eventRetentionSize,
               temperature = temp,
               topK = topK,
               maxOutputTokens = maxTokens,

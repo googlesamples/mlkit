@@ -16,6 +16,7 @@
 package com.google.mlkit.genai.demo.kotlin.viewmodel
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
@@ -29,6 +30,13 @@ import com.google.mlkit.genai.common.GenAiException
 import com.google.mlkit.genai.demo.kotlin.AgentDemoDataStore
 import com.google.mlkit.genai.demo.kotlin.repository.AgentConfig
 import com.google.mlkit.genai.demo.kotlin.repository.AgentRepository
+import com.google.mlkit.genai.demo.kotlin.repository.HistoryCompactionMode
+import com.google.mlkit.genai.demo.kotlin.repository.HistoryCompactionTrigger
+import com.google.mlkit.genai.prompt.Content
+import com.google.mlkit.genai.prompt.FunctionCallPart
+import com.google.mlkit.genai.prompt.FunctionResponsePart
+import com.google.mlkit.genai.prompt.ImagePart
+import com.google.mlkit.genai.prompt.TextPart
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -49,12 +57,16 @@ sealed class AgentTimelineItem {
     override val id: String,
     val text: String,
     val imageUri: Uri? = null,
+    val imageBitmap: Bitmap? = null,
     val isSingleTurn: Boolean = false,
   ) : AgentTimelineItem()
 
   /** An [AgentEvent.FunctionCall] emitted when the model invokes an `@AppFunction` tool. */
-  data class ToolCall(override val id: String, val toolName: String, val argsFormatted: String) :
-    AgentTimelineItem()
+  data class ToolCall(
+    override val id: String,
+    val toolName: String,
+    val argsFormatted: String,
+  ) : AgentTimelineItem()
 
   /** An [AgentEvent.FunctionResponse] emitted after an `@AppFunction` tool finishes executing. */
   data class ToolResponse(
@@ -73,6 +85,7 @@ sealed class AgentTimelineItem {
     val isStreaming: Boolean,
     val firstTokenLatencyMs: Long? = null,
     val totalLatencyMs: Long? = null,
+    val historyMessageCount: Int? = null,
   ) : AgentTimelineItem()
 
   /** A status or error notice displayed inline in the timeline. */
@@ -130,7 +143,7 @@ class AgentViewModel(private val repository: AgentRepository) : ViewModel() {
   private val _isGenerating = MutableStateFlow(false)
   val isGenerating: StateFlow<Boolean> = _isGenerating.asStateFlow()
 
-  private val _agentConfig = MutableStateFlow(AgentConfig())
+  private val _agentConfig = MutableStateFlow(repository.getSavedAgentConfig())
   val agentConfig: StateFlow<AgentConfig> = _agentConfig.asStateFlow()
 
   private val _baseModelName = MutableStateFlow("")
@@ -167,6 +180,7 @@ class AgentViewModel(private val repository: AgentRepository) : ViewModel() {
   private fun initializeAgentAndModel() {
     viewModelScope.launch {
       val unused = repository.rebuildRunner(_agentConfig.value, ::requestUserToolConfirmation)
+      hydrateSessionsFromStore()
       val status = repository.checkModelStatus()
       when (status) {
         FeatureStatus.AVAILABLE -> {
@@ -256,24 +270,38 @@ class AgentViewModel(private val repository: AgentRepository) : ViewModel() {
   }
 
   fun selectSession(sessionId: String) {
-    if (_sessions.value.contains(sessionId)) {
+    if (sessionId in _sessions.value) {
       _currentSessionId.value = sessionId
       _isSingleTurnMode.value = false
+      if (_sessionTimelines.value[sessionId].isNullOrEmpty()) {
+        viewModelScope.launch {
+          val history = repository.getSessionHistory(sessionId)
+          if (history.isNotEmpty()) {
+            _sessionTimelines.update { current ->
+              if (sessionId in _sessions.value && current[sessionId].isNullOrEmpty()) {
+                current.toMutableMap().apply { put(sessionId, mapHistoryToTimeline(history)) }
+              } else {
+                current
+              }
+            }
+          }
+        }
+      }
     }
   }
 
   /** Creates a new stateful conversation session and selects it. */
   fun createNewSession() {
     val newId = "session-${nextSessionNumber++}"
-    _sessions.update { if (it.contains(newId)) it else it + newId }
+    _sessions.update { if (newId in it) it else it + newId }
     _sessionTimelines.update { it + (newId to (it[newId] ?: emptyList())) }
     _currentSessionId.value = newId
     _isSingleTurnMode.value = false
   }
 
   /**
-   * Deletes the currently active session's history via [AgentRepository.deleteSession] and clears
-   * its timeline.
+   * Deletes the currently active session's in-memory and persisted history (when session
+   * persistence is enabled) via [AgentRepository.deleteSession] and clears its timeline.
    */
   fun deleteCurrentSession() {
     val sessionId = _currentSessionId.value
@@ -285,17 +313,35 @@ class AgentViewModel(private val repository: AgentRepository) : ViewModel() {
       } catch (_: Exception) {
         // Ignore if session was not yet initialized in runner
       }
-      _sessionTimelines.update { current ->
-        val updated = current.toMutableMap()
-        updated[sessionId] =
-          listOf(
-            AgentTimelineItem.SystemNotice(
-              id = nextItemId(),
-              message =
-                "Cleared in-memory history for '$sessionId' via AgentRunner.deleteSession().",
+      if (sessionId != DEFAULT_SESSION_ID && _sessions.value.size > 1) {
+        _sessions.update { list -> list.filterNot { it == sessionId } }
+        _currentSessionId.value = DEFAULT_SESSION_ID
+        _sessionTimelines.update { current ->
+          val updated = current.toMutableMap()
+          updated.remove(sessionId)
+          val defaultList = updated[DEFAULT_SESSION_ID] ?: emptyList()
+          updated[DEFAULT_SESSION_ID] =
+            defaultList +
+              AgentTimelineItem.SystemNotice(
+                id = nextItemId(),
+                message =
+                  "Deleted '$sessionId' (in-memory & AgentSessionStore) via AgentRunner.deleteSession().",
+              )
+          updated
+        }
+      } else {
+        _sessionTimelines.update { current ->
+          val updated = current.toMutableMap()
+          updated[sessionId] =
+            listOf(
+              AgentTimelineItem.SystemNotice(
+                id = nextItemId(),
+                message =
+                  "Cleared history for '$sessionId' (in-memory & AgentSessionStore) via AgentRunner.deleteSession().",
+              )
             )
-          )
-        updated
+          updated
+        }
       }
     }
   }
@@ -323,7 +369,8 @@ class AgentViewModel(private val repository: AgentRepository) : ViewModel() {
             listOf(
               AgentTimelineItem.SystemNotice(
                 id = nextItemId(),
-                message = "Cleared all sessions via AgentRunner.clearAllSessions().",
+                message =
+                  "Cleared all sessions (in-memory & AgentSessionStore) via AgentRunner.clearAllSessions().",
               )
             )
         )
@@ -361,6 +408,7 @@ class AgentViewModel(private val repository: AgentRepository) : ViewModel() {
       val startElapsedMs = SystemClock.elapsedRealtime()
       var firstTokenLatencyMs: Long? = null
       var activeStreamingMessageId: String? = null
+      var lastCompletedMessageId: String? = null
       val streamingBuffer = StringBuilder()
 
       try {
@@ -377,12 +425,13 @@ class AgentViewModel(private val repository: AgentRepository) : ViewModel() {
             is AgentEvent.FunctionCall -> {
               activeStreamingMessageId = null
               streamingBuffer.clear()
+              val callId = nextItemId()
               appendTimelineItem(
                 singleTurn = singleTurn,
                 sessionId = sessionId,
                 item =
                   AgentTimelineItem.ToolCall(
-                    id = nextItemId(),
+                    id = callId,
                     toolName = event.name,
                     argsFormatted = formatMap(event.args),
                   ),
@@ -430,6 +479,7 @@ class AgentViewModel(private val repository: AgentRepository) : ViewModel() {
                     streamingBuffer.toString()
                   }
                 val msgId = activeStreamingMessageId ?: nextItemId()
+                lastCompletedMessageId = msgId
                 upsertAgentMessage(
                   singleTurn = singleTurn,
                   sessionId = sessionId,
@@ -450,6 +500,7 @@ class AgentViewModel(private val repository: AgentRepository) : ViewModel() {
         // finalize the active streaming bubble.
         activeStreamingMessageId?.let { msgId ->
           val totalMs = SystemClock.elapsedRealtime() - startElapsedMs
+          lastCompletedMessageId = msgId
           upsertAgentMessage(
             singleTurn = singleTurn,
             sessionId = sessionId,
@@ -459,6 +510,14 @@ class AgentViewModel(private val repository: AgentRepository) : ViewModel() {
             firstTokenLatencyMs = firstTokenLatencyMs ?: totalMs,
             totalLatencyMs = totalMs,
           )
+        }
+
+        if (!singleTurn && lastCompletedMessageId != null) {
+          val historyCount =
+            repository.getSessionHistory(sessionId, ::requestUserToolConfirmation).size
+          if (historyCount > 0) {
+            attachHistoryCountToMessage(sessionId, lastCompletedMessageId, historyCount)
+          }
         }
       } catch (e: CancellationException) {
         appendTimelineItem(
@@ -524,25 +583,82 @@ class AgentViewModel(private val repository: AgentRepository) : ViewModel() {
   }
 
   /**
+   * Switches the active [HistoryCompactionMode] from the header bar and rebuilds the
+   * [com.google.mlkit.genai.agent.AgentRunner].
+   */
+  fun setHistoryCompactionMode(mode: HistoryCompactionMode) {
+    val current = _agentConfig.value
+    if (current.historyCompactionMode == mode) return
+    val defaultOverlap =
+      if (mode == HistoryCompactionMode.SLIDING_WINDOW && current.compactionInterval > 1) {
+        1
+      } else {
+        0
+      }
+    updateAgentConfig(
+      current.copy(historyCompactionMode = mode, compactionOverlapSize = defaultOverlap)
+    )
+  }
+
+  /**
+   * Switches the active [HistoryCompactionTrigger] and rebuilds the
+   * [com.google.mlkit.genai.agent.AgentRunner].
+   */
+  fun setCompactionTrigger(trigger: HistoryCompactionTrigger) {
+    val current = _agentConfig.value
+    if (current.compactionTrigger == trigger) return
+    updateAgentConfig(current.copy(compactionTrigger = trigger))
+  }
+
+  /**
    * Updates the [AgentConfig], rebuilds the [com.google.mlkit.genai.agent.Agent] and
    * [com.google.mlkit.genai.agent.AgentRunner], and posts a configuration notice to the timeline.
    */
   fun updateAgentConfig(newConfig: AgentConfig) {
     _showConfigDialog.value = false
+    val turnJobToWait = activeTurnJob
+    cancelCurrentTurn()
     viewModelScope.launch {
+      turnJobToWait?.join()
+      val wasPersistenceEnabled = _agentConfig.value.enableSessionPersistence
       _agentConfig.value = newConfig
       val unused = repository.rebuildRunner(newConfig, ::requestUserToolConfirmation)
       val sessionId = _currentSessionId.value
-      appendTimelineItem(
-        singleTurn = _isSingleTurnMode.value,
-        sessionId = sessionId,
-        item =
-          AgentTimelineItem.SystemNotice(
-            id = nextItemId(),
-            message =
-              "Rebuilt Agent '${newConfig.agentName}' (mode=${newConfig.toolMode.displayName}, maxTurns=${newConfig.maxTurns}).",
-          ),
-      )
+      val compactionSummary =
+        when (newConfig.historyCompactionMode) {
+          HistoryCompactionMode.NONE -> "Off"
+          else -> {
+            val triggerDetail =
+              when (newConfig.compactionTrigger) {
+                HistoryCompactionTrigger.TURN_INTERVAL ->
+                  "interval=${newConfig.compactionInterval}, overlap=${newConfig.compactionOverlapSize}"
+                HistoryCompactionTrigger.TOKEN_THRESHOLD ->
+                  "tokenThreshold=${newConfig.tokenThreshold}, retain=${newConfig.eventRetentionSize}"
+              }
+            "${newConfig.historyCompactionMode.shortLabel} [${newConfig.compactionTrigger.shortLabel}: $triggerDetail]"
+          }
+        }
+      val notice =
+        AgentTimelineItem.SystemNotice(
+          id = nextItemId(),
+          message =
+            "Rebuilt Agent '${newConfig.agentName}' (mode=${newConfig.toolMode.displayName}, " +
+              "maxTurns=${newConfig.maxTurns}, persistence=${newConfig.enableSessionPersistence}, " +
+              "compaction=$compactionSummary).",
+        )
+      when {
+        !newConfig.enableSessionPersistence && !wasPersistenceEnabled ->
+          appendTimelineItem(
+            singleTurn = _isSingleTurnMode.value,
+            sessionId = sessionId,
+            item = notice,
+          )
+        _isSingleTurnMode.value -> {
+          hydrateSessionsFromStore()
+          appendTimelineItem(singleTurn = true, sessionId = sessionId, item = notice)
+        }
+        else -> hydrateSessionsFromStore(preserveNoticeSessionId = sessionId, noticeItem = notice)
+      }
     }
   }
 
@@ -566,6 +682,30 @@ class AgentViewModel(private val repository: AgentRepository) : ViewModel() {
     _showToolsSchemaDialog.value = false
   }
 
+  /**
+   * Clears all implicit static prefix caches (`.mlkit_prefix_cache`) via
+   * [com.google.mlkit.genai.prompt.GenerativeModel.clearImplicitCaches], refreshes the schema and
+   * cache status dialog, and appends a notice to the active timeline.
+   */
+  fun clearPrefixCaches() {
+    viewModelScope.launch {
+      repository.clearImplicitCaches()
+      if (_showToolsSchemaDialog.value) {
+        _toolsSchemaJson.value = repository.getAvailableToolSchemaJson(_agentConfig.value)
+      }
+      appendTimelineItem(
+        singleTurn = _isSingleTurnMode.value,
+        sessionId = _currentSessionId.value,
+        item =
+          AgentTimelineItem.SystemNotice(
+            id = nextItemId(),
+            message =
+              "Cleared static prefix caches (.mlkit_prefix_cache) via GenerativeModel.clearImplicitCaches().",
+          ),
+      )
+    }
+  }
+
   fun openSandboxDialog() {
     _sandboxSnapshot.value = AgentDemoDataStore.getFormattedSandboxSnapshot()
     _showSandboxDialog.value = true
@@ -578,6 +718,122 @@ class AgentViewModel(private val repository: AgentRepository) : ViewModel() {
   fun resetSandboxData() {
     AgentDemoDataStore.resetToDefaults()
     _sandboxSnapshot.value = AgentDemoDataStore.getFormattedSandboxSnapshot()
+  }
+
+  private suspend fun hydrateSessionsFromStore(
+    preserveNoticeSessionId: String? = null,
+    noticeItem: AgentTimelineItem.SystemNotice? = null,
+  ) {
+    if (!_agentConfig.value.enableSessionPersistence) {
+      _sessions.value = listOf(DEFAULT_SESSION_ID)
+      _currentSessionId.value = DEFAULT_SESSION_ID
+      nextSessionNumber = 2
+      val initialItems =
+        if (noticeItem != null) {
+          listOf(noticeItem)
+        } else {
+          emptyList()
+        }
+      _sessionTimelines.value = mapOf(DEFAULT_SESSION_ID to initialItems)
+      return
+    }
+
+    val savedIds = repository.getSavedSessionIds()
+    val allIds = buildList {
+      add(DEFAULT_SESSION_ID)
+      for (id in _sessions.value) {
+        if (id != DEFAULT_SESSION_ID && !contains(id)) add(id)
+      }
+      for (id in savedIds) {
+        if (id != DEFAULT_SESSION_ID && !contains(id)) add(id)
+      }
+    }
+    _sessions.value = allIds
+    val maxNum = allIds.mapNotNull { it.removePrefix("session-").toIntOrNull() }.maxOrNull() ?: 1
+    if (maxNum >= nextSessionNumber) {
+      nextSessionNumber = maxNum + 1
+    }
+
+    val activeSessionId = _currentSessionId.value
+    val activeHistory = repository.getSessionHistory(activeSessionId)
+    val activeItems = mapHistoryToTimeline(activeHistory).toMutableList()
+    if (activeSessionId == preserveNoticeSessionId && noticeItem != null) {
+      activeItems.add(noticeItem)
+    }
+    _sessionTimelines.value = mapOf(activeSessionId to activeItems)
+  }
+
+  private fun mapHistoryToTimeline(history: List<Content>): List<AgentTimelineItem> {
+    val items = mutableListOf<AgentTimelineItem>()
+    for ((index, content) in history.withIndex()) {
+      if (content.role == Content.Role.USER) {
+        val textParts = content.parts.filterIsInstance<TextPart>()
+        val imagePart = content.parts.filterIsInstance<ImagePart>().firstOrNull()
+        if (textParts.isNotEmpty() || imagePart != null) {
+          val promptText =
+            textParts
+              .joinToString(separator = "\n") { it.textString }
+              .ifEmpty { "(Restored image attachment)" }
+          items.add(
+            AgentTimelineItem.UserPrompt(
+              id = nextItemId(),
+              text = promptText,
+              imageUri = null,
+              imageBitmap = imagePart?.bitmap,
+              isSingleTurn = false,
+            )
+          )
+        }
+        for (part in content.parts) {
+          if (part is FunctionResponsePart) {
+            items.add(
+              AgentTimelineItem.ToolResponse(
+                id = nextItemId(),
+                toolName = part.name,
+                resultFormatted = formatMap(part.response),
+              )
+            )
+          }
+        }
+      } else {
+        for (part in content.parts) {
+          when (part) {
+            is FunctionCallPart -> {
+              items.add(
+                AgentTimelineItem.ToolCall(
+                  id = nextItemId(),
+                  toolName = part.functionCall.name,
+                  argsFormatted = formatMap(part.functionCall.arguments),
+                )
+              )
+            }
+            is FunctionResponsePart -> {
+              items.add(
+                AgentTimelineItem.ToolResponse(
+                  id = nextItemId(),
+                  toolName = part.name,
+                  resultFormatted = formatMap(part.response),
+                )
+              )
+            }
+            is TextPart -> {
+              if (part.textString.isNotEmpty()) {
+                items.add(
+                  AgentTimelineItem.AgentMessage(
+                    id = nextItemId(),
+                    text = part.textString,
+                    isStreaming = false,
+                    historyMessageCount = index + 1,
+                  )
+                )
+              }
+            }
+            else -> {}
+          }
+        }
+      }
+    }
+    return items
   }
 
   private suspend fun requestUserToolConfirmation(
@@ -618,6 +874,7 @@ class AgentViewModel(private val repository: AgentRepository) : ViewModel() {
     isStreaming: Boolean,
     firstTokenLatencyMs: Long?,
     totalLatencyMs: Long?,
+    historyMessageCount: Int? = null,
   ) {
     val newMessage =
       AgentTimelineItem.AgentMessage(
@@ -626,6 +883,7 @@ class AgentViewModel(private val repository: AgentRepository) : ViewModel() {
         isStreaming = isStreaming,
         firstTokenLatencyMs = firstTokenLatencyMs,
         totalLatencyMs = totalLatencyMs,
+        historyMessageCount = historyMessageCount,
       )
     val updateList: (List<AgentTimelineItem>) -> List<AgentTimelineItem> = { list ->
       val existingIndex = list.indexOfFirst { it.id == messageId }
@@ -643,6 +901,20 @@ class AgentViewModel(private val repository: AgentRepository) : ViewModel() {
         updated[sessionId] = updateList(updated[sessionId] ?: emptyList())
         updated
       }
+    }
+  }
+
+  private fun attachHistoryCountToMessage(sessionId: String, messageId: String, historyCount: Int) {
+    _sessionTimelines.update { map ->
+      val list = map[sessionId] ?: return@update map
+      val existingIndex = list.indexOfFirst { it.id == messageId }
+      if (existingIndex < 0) return@update map
+      val existing = list[existingIndex] as? AgentTimelineItem.AgentMessage ?: return@update map
+      val updatedList =
+        list.toMutableList().apply {
+          set(existingIndex, existing.copy(historyMessageCount = historyCount))
+        }
+      map.toMutableMap().apply { put(sessionId, updatedList) }
     }
   }
 

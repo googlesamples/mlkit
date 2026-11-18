@@ -70,4 +70,11 @@
       android:checked="false"
       android:visible="false"
       app:showAsAction="never" />
+  <item
+      android:id="@+id/action_app_function_tools"
+      android:title="@string/action_app_function_tools"
+      android:checkable="true"
+      android:checked="false"
+      android:visible="false"
+      app:showAsAction="never" />
 </menu>

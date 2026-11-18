@@ -69,6 +69,8 @@ abstract class BaseActivity<RequestT : ContentItem> : AppCompatActivity() {
 
   private var modelDownloaded = false
   private var totalBytesToDownload = 0L
+  private var postCreateCompleted = false
+  private var baseModelNameRequestId = 0
 
   private var streaming = true
   private var useStreamingCallbackApi = false
@@ -119,16 +121,29 @@ abstract class BaseActivity<RequestT : ContentItem> : AppCompatActivity() {
 
   override fun onPostCreate(savedInstanceState: Bundle?) {
     super.onPostCreate(savedInstanceState)
+    postCreateCompleted = true
+    refreshBaseModelName()
+  }
+
+  protected fun refreshBaseModelName() {
+    val requestId = ++baseModelNameRequestId
     Futures.addCallback(
       getBaseModelName(),
       object : FutureCallback<String> {
         override fun onSuccess(result: String) {
+          if (requestId != baseModelNameRequestId) {
+            return
+          }
           debugInfoTextView.visibility = View.VISIBLE
           debugInfoTextView.text = getString(R.string.base_model_name, result)
         }
 
         override fun onFailure(t: Throwable) {
           Log.e(TAG, "Failed to get base model name.", t)
+          if (requestId == baseModelNameRequestId) {
+            debugInfoTextView.text = ""
+            debugInfoTextView.visibility = View.GONE
+          }
         }
       },
       ContextCompat.getMainExecutor(this),
@@ -504,6 +519,7 @@ abstract class BaseActivity<RequestT : ContentItem> : AppCompatActivity() {
   }
 
   protected open fun startGeneratingUi() {
+    baseModelNameRequestId++
     debugInfoTextView.visibility = View.GONE
   }
 
@@ -516,6 +532,9 @@ abstract class BaseActivity<RequestT : ContentItem> : AppCompatActivity() {
 
   protected fun resetProcessor() {
     modelDownloaded = false
+    if (postCreateCompleted) {
+      refreshBaseModelName()
+    }
   }
 
   protected abstract fun runInferenceForBatchTask(request: String): List<String>
