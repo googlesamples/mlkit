@@ -16,6 +16,9 @@
 
 package com.google.mlkit.genai.demo.kotlin
 
+import com.google.mlkit.genai.common.FunctionArgValue
+import com.google.mlkit.genai.common.FunctionCall
+import com.google.mlkit.genai.prompt.FunctionResponsePart
 import com.google.mlkit.genai.schema.tools.FunctionDeclaration
 import com.google.mlkit.genai.schema.tools.FunctionSchema
 import com.google.mlkit.genai.schema.tools.FunctionType
@@ -87,4 +90,41 @@ object MockTools {
           ),
       ),
     )
+
+  /** Executes a runtime [FunctionCall] against [tools] and returns a [FunctionResponsePart]. */
+  fun executeTool(call: FunctionCall): FunctionResponsePart {
+    val result: Map<String, Any?> =
+      when (call.name) {
+        "get_current_weather" -> {
+          val location =
+            (call.arguments["location"] as? FunctionArgValue.StringValue)?.value ?: "Unknown"
+          val unit =
+            (call.arguments["unit"] as? FunctionArgValue.StringValue)?.value ?: "fahrenheit"
+          val temperature = if (unit.equals("celsius", ignoreCase = true)) 20 else 68
+          mapOf(
+            "location" to location,
+            "temperature" to temperature,
+            "unit" to unit,
+            "condition" to "Sunny",
+          )
+        }
+        "turn_on_light" -> {
+          val room = (call.arguments["room"] as? FunctionArgValue.StringValue)?.value ?: "Unknown"
+          val brightness =
+            when (val arg = call.arguments["brightness"]) {
+              is FunctionArgValue.IntValue -> arg.value
+              is FunctionArgValue.LongValue -> arg.value.toInt()
+              else -> 100
+            }
+          mapOf("status" to "success", "room" to room, "brightness" to brightness)
+        }
+        "open_app" -> {
+          val appName =
+            (call.arguments["appName"] as? FunctionArgValue.StringValue)?.value ?: "Unknown"
+          mapOf("status" to "opened", "appName" to appName)
+        }
+        else -> mapOf("error" to "Unknown function: ${call.name}")
+      }
+    return FunctionResponsePart(id = call.id, name = call.name, response = result)
+  }
 }

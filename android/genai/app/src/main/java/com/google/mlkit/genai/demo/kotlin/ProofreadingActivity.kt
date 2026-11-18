@@ -24,14 +24,12 @@ import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.common.StreamingCallback
 import com.google.mlkit.genai.demo.ContentItem
 import com.google.mlkit.genai.demo.R
-import com.google.mlkit.genai.prompt.CountTokensResponse
 import com.google.mlkit.genai.proofreading.Proofreader
 import com.google.mlkit.genai.proofreading.ProofreaderOptions.InputType
 import com.google.mlkit.genai.proofreading.ProofreaderOptions.Language
 import com.google.mlkit.genai.proofreading.ProofreaderOptions.builder
 import com.google.mlkit.genai.proofreading.Proofreading
 import com.google.mlkit.genai.proofreading.ProofreadingRequest
-import kotlinx.coroutines.flow.map
 
 /** Demonstrates the Proofreading API usage. */
 class ProofreadingActivity : TextInputBaseActivity() {
@@ -133,13 +131,5 @@ class ProofreadingActivity : TextInputBaseActivity() {
     val options = builder(this).setInputType(inputType).setLanguage(language).build()
     proofreader = Proofreading.getClient(options)
     resetProcessor()
-  }
-
-  override suspend fun countTokens(request: ContentItem.TextItem): CountTokensResponse {
-    throw UnsupportedOperationException("Not supported")
-  }
-
-  override suspend fun getTokenLimit(): Int {
-    throw UnsupportedOperationException("Not supported")
   }
 }

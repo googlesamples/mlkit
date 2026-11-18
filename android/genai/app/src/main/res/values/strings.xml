@@ -67,6 +67,8 @@
   <string name="dialog_title_output_class_schema" translatable="false">Output Class Schema</string>
   <string name="action_function_calling" translatable="false">Use Function Calling</string>
   <string name="pref_key_use_function_calling" translatable="false">pk_ufc</string>
+  <string name="action_app_function_tools" translatable="false">Use AppFunction Tools</string>
+  <string name="pref_key_use_app_function_tools" translatable="false">pk_uaft</string>
   <string name="dialog_title_available_functions" translatable="false">Available functions</string>
   <string name="selected_image_preview_for_prompt" translatable="false">Selected Image Preview for Prompt</string>
   <string name="button_add_image" translatable="false">Add Image to Prompt</string>
@@ -211,5 +213,6 @@
   <string name="downloading_progress_simple" translatable="false">Downloading model: %1$s MB</string>
   <string name="downloading_progress_percentage" translatable="false">Downloading model: %1$s / %2$s MB (%3$.2f%%)</string>
   <string name="agent_entry_title" translatable="false">Agent API</string>
+  <string name="decision_entry_title" translatable="false">Decisions API</string>
   <string name="agent_prompt_hint" translatable="false">Ask Agent API (or run @AppFunction tools)...</string>
 </resources>

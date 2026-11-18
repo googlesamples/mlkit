@@ -67,6 +67,13 @@
         android:screenOrientation="portrait" />
 
     <activity
+        android:name="com.google.mlkit.genai.demo.kotlin.DecisionActivity"
+        android:exported="false"
+        android:label="@string/decision_entry_title"
+        android:screenOrientation="portrait"
+        android:windowSoftInputMode="adjustResize" />
+
+    <activity
         android:name="com.google.mlkit.genai.demo.kotlin.AgentActivity"
         android:exported="false"
         android:label="@string/agent_entry_title"

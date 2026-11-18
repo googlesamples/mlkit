@@ -49,10 +49,13 @@ import com.google.mlkit.genai.demo.ContentItem
 import com.google.mlkit.genai.demo.GenerationConfigDialog
 import com.google.mlkit.genai.demo.GenerationConfigUtils
 import com.google.mlkit.genai.demo.R
+import com.google.mlkit.genai.prompt.AppFunctionTools
 import com.google.mlkit.genai.prompt.Candidate
 import com.google.mlkit.genai.prompt.Candidate.FinishReason
 import com.google.mlkit.genai.prompt.Content
 import com.google.mlkit.genai.prompt.CountTokensResponse
+import com.google.mlkit.genai.prompt.FunctionCallPart
+import com.google.mlkit.genai.prompt.FunctionResponsePart
 import com.google.mlkit.genai.prompt.GenerateContentRequest
 import com.google.mlkit.genai.prompt.GenerateContentResponse
 import com.google.mlkit.genai.prompt.GenerateTypedContentResponse
@@ -64,11 +67,13 @@ import com.google.mlkit.genai.prompt.Part
 import com.google.mlkit.genai.prompt.PromptPrefix
 import com.google.mlkit.genai.prompt.SystemInstruction
 import com.google.mlkit.genai.prompt.TextPart
+import com.google.mlkit.genai.prompt.content
 import com.google.mlkit.genai.prompt.createCachedContextRequest
 import com.google.mlkit.genai.prompt.generateContentRequest
 import com.google.mlkit.genai.prompt.generateTypedContentRequest
 import com.google.mlkit.genai.prompt.generationConfig
 import com.google.mlkit.genai.prompt.modelConfig
+import com.google.mlkit.genai.schema.tools.FunctionDeclaration
 import kotlin.reflect.KClass
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filterNotNull
@@ -86,6 +91,7 @@ class OpenPromptActivity :
   BaseActivity<ContentItem>(), GenerationConfigDialog.OnConfigUpdateListener {
   private val TAG = "OpenPromptActivity"
   private val ACTION_CLEAR_CACHES = 1000
+  private val MAX_TOOL_CALL_STEPS = 5
 
   private var generativeModel: GenerativeModel? = null
   private lateinit var requestEditText: EditText
@@ -113,6 +119,23 @@ class OpenPromptActivity :
   private var useExplicitCache = false
   private var useStructuredOutput = false
   private var useFunctionCalling = false
+  private var useAppFunctionTools = false
+  private val appFunctions: AppFunctionTools by lazy { AppFunctionTools.getClient(this) }
+  private var availableTools: List<FunctionDeclaration> = MockTools.tools
+  private val isAnyToolCallingEnabled: Boolean
+    get() = useFunctionCalling || useAppFunctionTools
+
+  private suspend fun refreshAvailableTools() {
+    availableTools =
+      when {
+        useAppFunctionTools && useFunctionCalling ->
+          appFunctions.getAppFunctions() + MockTools.tools
+        useAppFunctionTools -> appFunctions.getAppFunctions()
+        useFunctionCalling -> MockTools.tools
+        else -> emptyList()
+      }
+  }
+
   private var selectedOutputClass: KClass<*>? = Plant::class
   private lateinit var systemPromptEditText: EditText
   private var curEnableThinking: Boolean = false
@@ -225,9 +248,12 @@ class OpenPromptActivity :
     plantButton.setOnClickListener { selectOutputClass(Plant::class) }
     scheduleEventButton.setOnClickListener { selectOutputClass(ScheduleEvent::class) }
     infoButton.setOnClickListener {
-      if (useFunctionCalling) {
-        val schema = ToolDetailUtils.getToolDetailJson(MockTools.tools)
-        showSchemaDialog(getString(R.string.dialog_title_available_functions), schema)
+      if (isAnyToolCallingEnabled) {
+        lifecycleScope.launch {
+          refreshAvailableTools()
+          val schema = ToolDetailUtils.getToolDetailJson(availableTools)
+          showSchemaDialog(getString(R.string.dialog_title_available_functions), schema)
+        }
         return@setOnClickListener
       }
       val outputClass = selectedOutputClass
@@ -365,19 +391,24 @@ class OpenPromptActivity :
       GenerationConfigUtils.setUseExplicitCache(applicationContext, false)
       GenerationConfigUtils.setUseStructuredOutput(applicationContext, false)
       GenerationConfigUtils.setUseFunctionCalling(applicationContext, false)
+      GenerationConfigUtils.setUseAppFunctionTools(applicationContext, false)
     }
     useExplicitCache = GenerationConfigUtils.getUseExplicitCache(applicationContext)
     useStructuredOutput = GenerationConfigUtils.getUseStructuredOutput(applicationContext)
     useFunctionCalling = GenerationConfigUtils.getUseFunctionCalling(applicationContext)
+    useAppFunctionTools = GenerationConfigUtils.getUseAppFunctionTools(applicationContext)
+    if (isAnyToolCallingEnabled) {
+      lifecycleScope.launch { refreshAvailableTools() }
+    }
 
     var disableStreaming = useStructuredOutput
-    disableStreaming = disableStreaming || useFunctionCalling
+    disableStreaming = disableStreaming || isAnyToolCallingEnabled
     if (disableStreaming) {
       GenerationConfigUtils.setUseStreaming(applicationContext, false)
     }
 
     var showExtraButtons = useStructuredOutput
-    showExtraButtons = showExtraButtons || useFunctionCalling
+    showExtraButtons = showExtraButtons || isAnyToolCallingEnabled
     extraButtonsContainer.visibility = if (showExtraButtons) View.VISIBLE else View.GONE
     if (showExtraButtons) {
       if (useStructuredOutput) {
@@ -385,7 +416,7 @@ class OpenPromptActivity :
         scheduleEventButton.visibility = View.VISIBLE
         updateOutputClassButtonColors()
       }
-      if (useFunctionCalling) {
+      if (isAnyToolCallingEnabled) {
         plantButton.visibility = View.GONE
         scheduleEventButton.visibility = View.GONE
       }
@@ -559,6 +590,9 @@ class OpenPromptActivity :
         return@future resultToContentItems(result)
       }
 
+      if (isAnyToolCallingEnabled) {
+        refreshAvailableTools()
+      }
       val genRequest = createGenerateContentRequest(request)
       val result =
         if (streamingCallback != null) {
@@ -566,6 +600,9 @@ class OpenPromptActivity :
         } else {
           checkNotNull(generativeModel).generateContent(genRequest)
         }
+      if (useAppFunctionTools) {
+        return@future runFunctionCallingInference(genRequest, result)
+      }
       resultToContentItems(result)
     }
   }
@@ -734,8 +771,8 @@ class OpenPromptActivity :
           contentBuilder.addPart(part)
         }
         return generateContentRequest(contentBuilder.build()) {
-          if (useFunctionCalling) {
-            setTools(MockTools.tools)
+          if (isAnyToolCallingEnabled) {
+            setTools(availableTools)
           }
           temperature = curTemperature
           topK = curTopK
@@ -757,8 +794,8 @@ class OpenPromptActivity :
         ImagePart(imageBitmap),
         TextPart(requestText),
       ) {
-        if (useFunctionCalling) {
-          setTools(MockTools.tools)
+        if (isAnyToolCallingEnabled) {
+          setTools(availableTools)
         }
         temperature = curTemperature
         topK = curTopK
@@ -774,8 +811,8 @@ class OpenPromptActivity :
         } else {
           promptPrefix = PromptPrefix(promptPrefixText)
         }
-        if (useFunctionCalling) {
-          setTools(MockTools.tools)
+        if (isAnyToolCallingEnabled) {
+          setTools(availableTools)
         }
         temperature = curTemperature
         topK = curTopK
@@ -787,6 +824,88 @@ class OpenPromptActivity :
     }
   }
 
+  private suspend fun runFunctionCallingInference(
+    initialRequest: GenerateContentRequest,
+    initialResponse: GenerateContentResponse,
+  ): List<ContentItem> {
+    val firstCandidate = initialResponse.candidates.firstOrNull()
+    if (firstCandidate == null || firstCandidate.functionCalls.isEmpty()) {
+      return resultToContentItems(initialResponse)
+    }
+
+    val items = mutableListOf<ContentItem>()
+    val history = initialRequest.contents.toMutableList()
+    var currentResponse = initialResponse
+    var step = 0
+
+    while (step < MAX_TOOL_CALL_STEPS) {
+      val candidate = currentResponse.candidates.firstOrNull()
+      if (candidate == null || candidate.functionCalls.isEmpty()) {
+        items.addAll(resultToContentItems(currentResponse))
+        return items
+      }
+
+      if (GenerationConfigUtils.getShowThinking(applicationContext)) {
+        for (thought in currentResponse.thoughtProcess) {
+          items.add(ContentItem.TextItem.fromThoughtResponse(thought.text))
+        }
+      }
+
+      val responseParts = mutableListOf<FunctionResponsePart>()
+      for (functionCall in candidate.functionCalls) {
+        items.add(ContentItem.TextItem.fromResponse(functionCall.toDisplayString(), null))
+        val responsePart =
+          if (appFunctions.isAppFunction(functionCall.name)) {
+            appFunctions.executeAppFunction(functionCall)
+          } else {
+            MockTools.executeTool(functionCall)
+          }
+        responseParts.add(responsePart)
+        items.add(ContentItem.TextItem.fromResponse(responsePart.toDisplayString(), null))
+      }
+
+      history.add(
+        content(Content.Role.MODEL) {
+          for (functionCall in candidate.functionCalls) {
+            addPart(FunctionCallPart(functionCall))
+          }
+        }
+      )
+      history.add(
+        content(Content.Role.USER) {
+          for (responsePart in responseParts) {
+            addPart(responsePart)
+          }
+        }
+      )
+
+      val followUpRequest =
+        GenerateContentRequest.Builder(history)
+          .apply {
+            systemInstruction = initialRequest.systemInstruction
+            setTools(availableTools)
+            temperature = curTemperature
+            topK = curTopK
+            seed = curSeed
+            maxOutputTokens = curMaxOutputTokens
+            candidateCount = curCandidateCount
+            enableThinking = curEnableThinking
+          }
+          .build()
+
+      try {
+        currentResponse = checkNotNull(generativeModel).generateContent(followUpRequest)
+      } catch (e: Exception) {
+        Log.w(TAG, "Follow-up generation after tool execution failed", e)
+        return items
+      }
+      step++
+    }
+
+    items.addAll(resultToContentItems(currentResponse))
+    return items
+  }
+
   private fun resultToContentItems(result: GenerateContentResponse): List<ContentItem> {
     val items = mutableListOf<ContentItem>()
     if (GenerationConfigUtils.getShowThinking(applicationContext)) {
@@ -795,7 +914,7 @@ class OpenPromptActivity :
       }
     }
     for (candidate in result.candidates) {
-      if (useFunctionCalling && candidate.functionCalls.isNotEmpty()) {
+      if (isAnyToolCallingEnabled && candidate.functionCalls.isNotEmpty()) {
         for (functionCall in candidate.functionCalls) {
           items.add(ContentItem.TextItem.fromResponse(functionCall.toDisplayString(), null))
         }
@@ -858,6 +977,9 @@ class OpenPromptActivity :
     if (request is ContentItem.CacheRequestItem) {
       // Count tokens does not support for cache request by now.
       return CountTokensResponse(0)
+    }
+    if (isAnyToolCallingEnabled) {
+      refreshAvailableTools()
     }
     val genRequest = createGenerateContentRequest(request)
     return if (useStructuredOutput) {
@@ -934,9 +1056,14 @@ class OpenPromptActivity :
       isChecked = useFunctionCalling
       isEnabled = !useDefaultConfig
     }
+    menu.findItem(R.id.action_app_function_tools)?.apply {
+      isVisible = true
+      isChecked = useAppFunctionTools
+      isEnabled = !useDefaultConfig
+    }
     menu.findItem(R.id.action_streaming)?.apply {
       var disableStreaming = useStructuredOutput
-      disableStreaming = disableStreaming || useFunctionCalling
+      disableStreaming = disableStreaming || isAnyToolCallingEnabled
       if (disableStreaming) {
         isEnabled = false
         isChecked = false
@@ -992,6 +1119,7 @@ class OpenPromptActivity :
         GenerationConfigUtils.setUseStructuredOutput(applicationContext, newState)
         if (newState) {
           GenerationConfigUtils.setUseFunctionCalling(applicationContext, false)
+          GenerationConfigUtils.setUseAppFunctionTools(applicationContext, false)
         }
         onConfigUpdated()
         return true
@@ -1006,9 +1134,24 @@ class OpenPromptActivity :
         onConfigUpdated()
         return true
       }
+      R.id.action_app_function_tools -> {
+        val newState = !item.isChecked
+        item.isChecked = newState
+        GenerationConfigUtils.setUseAppFunctionTools(applicationContext, newState)
+        if (newState) {
+          GenerationConfigUtils.setUseStructuredOutput(applicationContext, false)
+        }
+        onConfigUpdated()
+        return true
+      }
     }
     return super.onOptionsItemSelected(item)
   }
+}
+
+private fun FunctionResponsePart.toDisplayString(): String {
+  val responseString = response.entries.joinToString(", ") { "${it.key}=${it.value}" }
+  return "Tool Response: $name -> {$responseString}"
 }
 
 private fun FunctionCall.toDisplayString(): String {

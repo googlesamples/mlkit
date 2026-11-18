@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * @property content Body text of the note.
  * @property status Summary status message.
  */
-@AppFunctionSerializable(isDescribedByKDoc = false)
+@AppFunctionSerializable(isDescribedByKDoc = true)
 data class NoteResult(
   val noteId: String,
   val title: String,
@@ -48,7 +48,7 @@ data class NoteResult(
  * @property dueTime Scheduled due time string.
  * @property status Summary status message.
  */
-@AppFunctionSerializable(isDescribedByKDoc = false)
+@AppFunctionSerializable(isDescribedByKDoc = true)
 data class ReminderResult(
   val reminderId: String,
   val task: String,
@@ -64,7 +64,7 @@ data class ReminderResult(
  * @property brightnessPercent Brightness percentage (0 to 100).
  * @property status Summary status message.
  */
-@AppFunctionSerializable(isDescribedByKDoc = false)
+@AppFunctionSerializable(isDescribedByKDoc = true)
 data class SmartLightResult(
   val room: String,
   val isOn: Boolean,
@@ -83,7 +83,7 @@ data class SmartLightResult(
  * @property updatedBalance Updated balance of the account after the transaction.
  * @property status Summary status message.
  */
-@AppFunctionSerializable(isDescribedByKDoc = false)
+@AppFunctionSerializable(isDescribedByKDoc = true)
 data class AccountTransactionResult(
   val transactionId: String,
   val account: String,
@@ -104,7 +104,7 @@ data class AccountTransactionResult(
  * @property updatedToBalance Updated balance of the destination account.
  * @property status Summary status message.
  */
-@AppFunctionSerializable(isDescribedByKDoc = false)
+@AppFunctionSerializable(isDescribedByKDoc = true)
 data class TransferFundsResult(
   val transactionId: String,
   val fromAccount: String,
@@ -445,7 +445,7 @@ abstract class BaseAgentDemoAppFunctionService : AppFunctionService() {
    * @param title Short title of the note.
    * @param content Full text body of the note.
    */
-  @AppFunctionDeclaration(isDescribedByKDoc = false)
+  @AppFunctionDeclaration(isDescribedByKDoc = true)
   suspend fun createNote(title: String, content: String): NoteResult =
     AgentDemoDataStore.createNote(title = title, content = content)
 
@@ -454,7 +454,7 @@ abstract class BaseAgentDemoAppFunctionService : AppFunctionService() {
    *
    * @param filterOptional Optional keyword filter; pass empty string to list all notes.
    */
-  @AppFunctionDeclaration(isDescribedByKDoc = false)
+  @AppFunctionDeclaration(isDescribedByKDoc = true)
   suspend fun listNotes(filterOptional: String): String {
     val all = AgentDemoDataStore.listNotesSummary()
     val query = filterOptional.trim()
@@ -470,7 +470,7 @@ abstract class BaseAgentDemoAppFunctionService : AppFunctionService() {
    * @param task Description of what to remind the user about.
    * @param dueTime When the reminder should trigger (for example, "Tomorrow at 9:00 AM").
    */
-  @AppFunctionDeclaration(isDescribedByKDoc = false)
+  @AppFunctionDeclaration(isDescribedByKDoc = true)
   suspend fun createReminder(task: String, dueTime: String): ReminderResult =
     AgentDemoDataStore.createReminder(task = task, dueTime = dueTime)
 
@@ -479,7 +479,7 @@ abstract class BaseAgentDemoAppFunctionService : AppFunctionService() {
    *
    * @param filterOptional Optional keyword filter; pass empty string to list all reminders.
    */
-  @AppFunctionDeclaration(isDescribedByKDoc = false)
+  @AppFunctionDeclaration(isDescribedByKDoc = true)
   suspend fun listReminders(filterOptional: String): String {
     val all = AgentDemoDataStore.listRemindersSummary()
     val query = filterOptional.trim()
@@ -496,7 +496,7 @@ abstract class BaseAgentDemoAppFunctionService : AppFunctionService() {
    * @param isOn True to turn the light on, or false to turn it off.
    * @param brightnessPercent Brightness level from 0 to 100.
    */
-  @AppFunctionDeclaration(isDescribedByKDoc = false)
+  @AppFunctionDeclaration(isDescribedByKDoc = true)
   suspend fun setDeviceLight(
     room: String,
     isOn: Boolean,
@@ -514,7 +514,7 @@ abstract class BaseAgentDemoAppFunctionService : AppFunctionService() {
    *
    * @param includeDetails Pass true to include full balance and device status details.
    */
-  @AppFunctionDeclaration(isDescribedByKDoc = false)
+  @AppFunctionDeclaration(isDescribedByKDoc = true)
   suspend fun getAccountSummary(includeDetails: Boolean): String =
     AgentDemoDataStore.getAccountSummary()
 
@@ -525,7 +525,7 @@ abstract class BaseAgentDemoAppFunctionService : AppFunctionService() {
    * @param account Target account name (for example, "checking", "savings", or "travel fund").
    * @param amount Dollar amount to deposit into the account.
    */
-  @AppFunctionDeclaration(isDescribedByKDoc = false)
+  @AppFunctionDeclaration(isDescribedByKDoc = true)
   suspend fun depositFunds(account: String, amount: Double): AccountTransactionResult =
     AgentDemoDataStore.depositFunds(account = account, amount = amount)
 
@@ -536,7 +536,7 @@ abstract class BaseAgentDemoAppFunctionService : AppFunctionService() {
    * @param account Source account name (for example, "checking", "savings", or "travel fund").
    * @param amount Dollar amount to withdraw from the account.
    */
-  @AppFunctionDeclaration(isDescribedByKDoc = false)
+  @AppFunctionDeclaration(isDescribedByKDoc = true)
   suspend fun withdrawFunds(account: String, amount: Double): AccountTransactionResult =
     AgentDemoDataStore.withdrawFunds(account = account, amount = amount)
 
@@ -549,7 +549,7 @@ abstract class BaseAgentDemoAppFunctionService : AppFunctionService() {
    *   fund").
    * @param amount Dollar amount to transfer.
    */
-  @AppFunctionDeclaration(isDescribedByKDoc = false)
+  @AppFunctionDeclaration(isDescribedByKDoc = true)
   suspend fun transferFunds(
     fromAccount: String,
     toAccount: String,
