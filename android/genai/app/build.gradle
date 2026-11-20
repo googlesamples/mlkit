@@ -63,12 +63,12 @@ android {
 }
 
 dependencies {
-  implementation 'com.google.mlkit:genai-image-description:1.0.0-beta1'
-  implementation 'com.google.mlkit:genai-prompt:1.0.0-beta6'
+  implementation 'com.google.mlkit:genai-image-description:1.0.0-beta2'
+  implementation 'com.google.mlkit:genai-prompt:1.0.0'
   implementation 'com.google.mlkit:genai-proofreading:1.0.0-beta1'
   implementation 'com.google.mlkit:genai-rewriting:1.0.0-beta1'
   implementation 'com.google.mlkit:genai-summarization:1.0.0-beta1'
-  implementation 'com.google.mlkit:genai-embedding:1.0.0-alpha1'
+  implementation 'com.google.mlkit:genai-embedding:1.0.0-alpha2'
   implementation 'com.google.mlkit:genai-agent:1.0.0-alpha2'
   implementation 'com.google.mlkit:genai-decision:1.0.0-alpha1'
   implementation 'androidx.appfunctions:appfunctions:1.0.0-beta01'
@@ -76,7 +76,7 @@ dependencies {
   implementation 'androidx.appsearch:appsearch:1.2.0-alpha01'
   implementation 'androidx.appsearch:appsearch-local-storage:1.2.0-alpha01'
   implementation 'androidx.concurrent:concurrent-futures-ktx:1.3.0'
-  ksp 'com.google.mlkit:genai-schema-compiler:1.0.0-alpha3'
+  ksp 'com.google.mlkit:genai-schema-compiler:1.0.0'
 
   implementation 'androidx.compose.runtime:runtime:1.7.6'
   implementation 'androidx.compose.ui:ui:1.7.6'
