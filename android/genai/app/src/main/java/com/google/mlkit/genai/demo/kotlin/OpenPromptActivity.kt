@@ -19,9 +19,12 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Bundle
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.ImageSpan
 import android.util.Log
 import android.view.Menu
 import android.view.MenuItem
@@ -42,6 +45,7 @@ import androidx.lifecycle.lifecycleScope
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.mlkit.genai.common.DownloadCallback
 import com.google.mlkit.genai.common.DownloadStatus
+import com.google.mlkit.genai.common.ExperimentalGenAiApi
 import com.google.mlkit.genai.common.FunctionArgValue
 import com.google.mlkit.genai.common.FunctionCall
 import com.google.mlkit.genai.common.StreamingCallback
@@ -120,11 +124,13 @@ class OpenPromptActivity :
   private var useStructuredOutput = false
   private var useFunctionCalling = false
   private var useAppFunctionTools = false
+  @OptIn(ExperimentalGenAiApi::class)
   private val appFunctions: AppFunctionTools by lazy { AppFunctionTools.getClient(this) }
   private var availableTools: List<FunctionDeclaration> = MockTools.tools
   private val isAnyToolCallingEnabled: Boolean
     get() = useFunctionCalling || useAppFunctionTools
 
+  @OptIn(ExperimentalGenAiApi::class)
   private suspend fun refreshAvailableTools() {
     availableTools =
       when {
@@ -153,24 +159,24 @@ class OpenPromptActivity :
       }
     }
 
-  private fun insertMediaToEditText(uri: android.net.Uri) {
+  private fun insertMediaToEditText(uri: Uri) {
+    // Load actual thumbnail if needed. Using default gallery icon for now.
+    val drawable =
+      checkNotNull(ContextCompat.getDrawable(this, android.R.drawable.ic_menu_gallery)).mutate()
+    insertAttachmentSpan(drawable) { ImageSpan(it, uri.toString()) }
+  }
+
+  private fun insertAttachmentSpan(drawable: Drawable, createSpan: (Drawable) -> ImageSpan) {
     val editable = requestEditText.editableText
-    val cursorPosition = requestEditText.selectionStart
+    val cursorPosition = requestEditText.selectionStart.coerceAtLeast(0)
 
     editable.insert(cursorPosition, " ")
 
-    // Load actual thumbnail if needed. Using default gallery icon for now.
-    val drawable = resources.getDrawable(android.R.drawable.ic_menu_gallery, null)
     val thumbnailSize = resources.getDimensionPixelSize(R.dimen.interleaved_thumbnail_size)
-    drawable.setBounds(0, 0, thumbnailSize, thumbnailSize) // Set fixed bounds for thumbnail
-    val span = android.text.style.ImageSpan(drawable, uri.toString())
+    drawable.setBounds(0, 0, thumbnailSize, thumbnailSize)
+    val span = createSpan(drawable)
 
-    editable.setSpan(
-      span,
-      cursorPosition,
-      cursorPosition + 1,
-      android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-    )
+    editable.setSpan(span, cursorPosition, cursorPosition + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     requestEditText.setSelection(cursorPosition + 1)
   }
 
@@ -554,6 +560,7 @@ class OpenPromptActivity :
     }
   }
 
+  @OptIn(ExperimentalGenAiApi::class)
   override fun runInferenceImpl(
     request: ContentItem,
     streamingCallback: StreamingCallback?,
@@ -673,6 +680,7 @@ class OpenPromptActivity :
     }
   }
 
+  @OptIn(ExperimentalGenAiApi::class)
   private fun showCacheSelectionDialog() {
     lifecycleScope.launch {
       val caches = checkNotNull(generativeModel).caches.list()
@@ -708,6 +716,7 @@ class OpenPromptActivity :
     }
   }
 
+  @OptIn(ExperimentalGenAiApi::class)
   private suspend fun createCache(request: ContentItem.CacheRequestItem): String {
     val unused =
       checkNotNull(generativeModel)
@@ -718,6 +727,7 @@ class OpenPromptActivity :
     return "${getString(R.string.prefix_cached)}: ${request.cacheName}"
   }
 
+  @OptIn(ExperimentalGenAiApi::class)
   @SuppressLint("ContentResolverUri")
   private fun createGenerateContentRequest(request: ContentItem): GenerateContentRequest {
     var requestText = ""
@@ -824,6 +834,7 @@ class OpenPromptActivity :
     }
   }
 
+  @OptIn(ExperimentalGenAiApi::class)
   private suspend fun runFunctionCallingInference(
     initialRequest: GenerateContentRequest,
     initialResponse: GenerateContentResponse,
@@ -973,6 +984,7 @@ class OpenPromptActivity :
     }
   }
 
+  @OptIn(ExperimentalGenAiApi::class)
   override suspend fun countTokens(request: ContentItem): CountTokensResponse {
     if (request is ContentItem.CacheRequestItem) {
       // Count tokens does not support for cache request by now.
@@ -1074,6 +1086,7 @@ class OpenPromptActivity :
     return super.onPrepareOptionsMenu(menu)
   }
 
+  @OptIn(ExperimentalGenAiApi::class)
   override fun onOptionsItemSelected(item: MenuItem): Boolean {
     when (item.itemId) {
       ACTION_CLEAR_CACHES -> {

@@ -29,6 +29,7 @@ import com.google.mlkit.genai.agent.AgentSessionStore
 import com.google.mlkit.genai.agent.AgentTool
 import com.google.mlkit.genai.agent.AppFunctionAgentTools
 import com.google.mlkit.genai.common.DownloadStatus
+import com.google.mlkit.genai.common.ExperimentalGenAiApi
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.demo.kotlin.AgentDemoDataStore
 import com.google.mlkit.genai.demo.kotlin.HitlConfirmationTool
@@ -632,6 +633,7 @@ open class AgentRepository(private val context: Context) {
    * Clears all implicit static prefix caches (`.mlkit_prefix_cache`) created by
    * `StaticPrefixCachingGenerativeModel` via [GenerativeModel.clearImplicitCaches].
    */
+  @OptIn(ExperimentalGenAiApi::class)
   open suspend fun clearImplicitCaches() {
     try {
       getOrCreateModel().clearImplicitCaches()
