@@ -1,11 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Voice settings bottom sheet for the Text-to-Speech screen. Changes apply immediately. -->
-<!-- nestedScrollingEnabled lets the bottom sheet hand drags to this ScrollView. -->
-<ScrollView
+<!-- NestedScrollView so the bottom sheet hands drags to it and every setting can be scrolled to. -->
+<androidx.core.widget.NestedScrollView
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_height="wrap_content"
-    android:layout_width="match_parent"
-    android:nestedScrollingEnabled="true">
+    android:layout_width="match_parent">
 
     <LinearLayout
         android:layout_height="wrap_content"
@@ -20,20 +19,19 @@
             android:text="@string/title_voice_settings"
             android:textAppearance="?attr/textAppearanceHeadline6" />
 
-        <!-- Locale: pick from the list or type a language tag; voices reload on change. -->
+        <!-- Locale: pick from the list; voices reload on change. MaterialAutoCompleteTextView (not
+             AutoCompleteTextView) gets the filled-box padding that keeps the floating label clear of
+             the selected value; this activity has no AppCompat inflater to substitute it. -->
         <com.google.android.material.textfield.TextInputLayout
             style="@style/Widget.MaterialComponents.TextInputLayout.FilledBox.ExposedDropdownMenu"
             android:layout_height="wrap_content"
             android:layout_width="match_parent"
             android:hint="@string/label_locale">
-            <AutoCompleteTextView
+            <com.google.android.material.textfield.MaterialAutoCompleteTextView
                 android:id="@+id/locale_spinner"
-                android:imeOptions="actionDone"
-                android:inputType="text"
+                android:inputType="none"
                 android:layout_height="wrap_content"
-                android:layout_width="match_parent"
-                android:maxLines="1"
-                android:textSize="18sp" />
+                android:layout_width="match_parent" />
         </com.google.android.material.textfield.TextInputLayout>
 
         <com.google.android.material.switchmaterial.SwitchMaterial
@@ -67,6 +65,15 @@
             android:layout_width="match_parent"
             android:orientation="vertical" />
 
+        <com.google.android.material.switchmaterial.SwitchMaterial
+            android:id="@+id/switch_word_highlighting"
+            android:checked="true"
+            android:layout_height="wrap_content"
+            android:layout_width="match_parent"
+            android:paddingVertical="8dp"
+            android:text="@string/label_word_highlighting"
+            android:textSize="16sp" />
+
         <!-- Advanced -->
         <TextView
             android:layout_height="wrap_content"
@@ -88,7 +95,7 @@
                 android:layout_weight="1"
                 android:layout_width="0dp"
                 android:hint="@string/label_earcon">
-                <AutoCompleteTextView
+                <com.google.android.material.textfield.MaterialAutoCompleteTextView
                     android:id="@+id/earcon_spinner"
                     android:inputType="none"
                     android:layout_height="wrap_content"
@@ -103,4 +110,4 @@
         </LinearLayout>
 
     </LinearLayout>
-</ScrollView>
+</androidx.core.widget.NestedScrollView>

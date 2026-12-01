@@ -169,4 +169,10 @@
     <string
         name="text_voice_status_unavailable"
         description="Voice status: the voice model is not available on this device. [CHAR LIMIT=30]">Unavailable</string>
+    <string
+        name="label_now_speaking"
+        description="Label above the text being spoken, whose current word is highlighted. [CHAR LIMIT=30]">Now speaking</string>
+    <string
+        name="label_word_highlighting"
+        description="Label for the switch that turns highlighting of the word being spoken on or off. [CHAR LIMIT=30]">Word highlighting</string>
 </resources>

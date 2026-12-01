@@ -15,22 +15,27 @@
  */
 package com.google.mlkit.genai.speech.demo
 
+import android.graphics.Rect
 import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
 import android.util.Log
 import android.view.View
-import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
 import android.widget.AutoCompleteTextView
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.RadioButton
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.bottomsheet.BottomSheetBehavior
@@ -62,6 +67,9 @@ class TextToSpeechActivity : ComponentActivity() {
   private lateinit var stopButton: Button
   private lateinit var voiceSummary: TextView
   private lateinit var statusText: TextView
+  private lateinit var spokenTextScroll: ScrollView
+  private lateinit var spokenTextCard: View
+  private lateinit var spokenText: TextView
   private lateinit var downloadProgressBar: ProgressBar
 
   // Voice settings bottom sheet. It is created once and reused, so its state survives dismissal.
@@ -70,6 +78,7 @@ class TextToSpeechActivity : ComponentActivity() {
   private lateinit var earconSpinner: AutoCompleteTextView
   private lateinit var playEarconButton: Button
   private lateinit var fallbackSwitch: SwitchMaterial
+  private lateinit var highlightSwitch: SwitchMaterial
   private lateinit var voicesEmptyText: TextView
   // One item_voice row per entry in voicesList, in the same order.
   private lateinit var voicesContainer: LinearLayout
@@ -95,6 +104,9 @@ class TextToSpeechActivity : ComponentActivity() {
     stopButton = findViewById(R.id.stop_button)
     voiceSummary = findViewById(R.id.voice_summary)
     statusText = findViewById(R.id.status_text)
+    spokenTextScroll = findViewById(R.id.spoken_text_scroll)
+    spokenTextCard = findViewById(R.id.spoken_text_card)
+    spokenText = findViewById(R.id.spoken_text)
     downloadProgressBar = findViewById(R.id.download_progress_bar)
 
     findViewById<View>(R.id.button_back).setOnClickListener { finish() }
@@ -137,10 +149,10 @@ class TextToSpeechActivity : ComponentActivity() {
     earconSpinner = sheetView.findViewById(R.id.earcon_spinner)
     playEarconButton = sheetView.findViewById(R.id.play_earcon_button)
     fallbackSwitch = sheetView.findViewById(R.id.switch_voice_fallback)
+    highlightSwitch = sheetView.findViewById(R.id.switch_word_highlighting)
     voicesEmptyText = sheetView.findViewById(R.id.voices_empty_text)
 
-    // Setup locale spinner. Picking a locale, or typing a language tag and pressing done, reloads
-    // the voices.
+    // Setup locale dropdown. Picking a locale reloads the voices.
     val localeAdapter =
       ArrayAdapter.createFromResource(
         this,
@@ -150,12 +162,6 @@ class TextToSpeechActivity : ComponentActivity() {
     localeSpinner.setAdapter(localeAdapter)
     localeSpinner.setText(localeAdapter.getItem(0).toString(), false)
     localeSpinner.setOnItemClickListener { _, _, _, _ -> reloadVoices() }
-    localeSpinner.setOnEditorActionListener { _, actionId, _ ->
-      if (actionId == EditorInfo.IME_ACTION_DONE) {
-        reloadVoices()
-      }
-      false // Let the default handling hide the keyboard.
-    }
 
     fallbackSwitch.setOnCheckedChangeListener { _, isChecked ->
       initSpeechSynthesizer(voiceFallbackEnabled = isChecked)
@@ -163,6 +169,13 @@ class TextToSpeechActivity : ComponentActivity() {
         getString(
           if (isChecked) R.string.text_fallback_enabled else R.string.text_fallback_disabled
         )
+    }
+
+    // Turning highlighting off clears the current highlight; the spoken text stays in the card.
+    highlightSwitch.setOnCheckedChangeListener { _, isChecked ->
+      if (!isChecked) {
+        spokenText.text = spokenText.text.toString()
+      }
     }
 
     voicesContainer = sheetView.findViewById(R.id.voices_list)
@@ -362,10 +375,14 @@ class TextToSpeechActivity : ComponentActivity() {
             .build(),
         queueMode = SpeechSynthesizerRequest.QueueMode.QUEUE_FLUSH,
       )
+    showSpokenText(text)
     speechSynthesizer?.synthesize(request)?.collect { response ->
       when (response) {
         is SpeechSynthesizerResponse.StatusUpdate -> {
           Log.i(TAG, "Synthesis status update: ${response.status}")
+          if (response.status != SpeechSynthesizerResponse.Status.START) {
+            showSpokenText(text) // Clear the word highlight.
+          }
         }
         is SpeechSynthesizerResponse.AudioAvailable -> {
           Log.i(TAG, "Audio chunk available: ${response.audio.size} bytes")
@@ -384,11 +401,52 @@ class TextToSpeechActivity : ComponentActivity() {
           Toast.makeText(this@TextToSpeechActivity, errorMessage, Toast.LENGTH_LONG).show()
           statusText.text = errorMessage
         }
-        // Other responses (e.g. word ranges in newer SDKs) are not used here. Uses `else` rather
-        // than naming them so this also compiles against SDK versions without them.
-        else -> {}
+        is SpeechSynthesizerResponse.RangeStart -> {
+          Log.i(TAG, "Speaking range [${response.start}, ${response.end})")
+          if (highlightSwitch.isChecked) {
+            showSpokenText(text, highlightStart = response.start, highlightEnd = response.end)
+          }
+        }
       }
     }
+  }
+
+  /**
+   * Shows the text being spoken in the "Now speaking" card. If a range is given, highlights it
+   * (start inclusive, end exclusive) and scrolls it into view. The range comes from
+   * [SpeechSynthesizerResponse.RangeStart], which indexes into the request text.
+   */
+  private fun showSpokenText(text: String, highlightStart: Int = -1, highlightEnd: Int = -1) {
+    val spannable = SpannableString(text)
+    if (highlightStart in 0..<highlightEnd && highlightEnd <= text.length) {
+      spannable.setSpan(
+        BackgroundColorSpan(ContextCompat.getColor(this, R.color.teal_200)),
+        highlightStart,
+        highlightEnd,
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+      )
+    }
+    spokenText.text = spannable
+    if (spokenTextCard.visibility != View.VISIBLE) {
+      spokenTextCard.visibility = View.VISIBLE
+      spokenTextScroll.scrollTo(0, 0)
+    }
+    if (highlightStart >= 0) {
+      // Wait for layout so the line positions reflect the new text.
+      spokenText.post { scrollToSpokenOffset(highlightStart) }
+    }
+  }
+
+  /** Scrolls [spokenTextScroll] so the line containing [offset] in [spokenText] is visible. */
+  private fun scrollToSpokenOffset(offset: Int) {
+    val layout = spokenText.layout ?: return
+    if (offset > spokenText.text.length) {
+      return
+    }
+    val line = layout.getLineForOffset(offset)
+    val top = spokenText.totalPaddingTop + layout.getLineTop(line)
+    val bottom = spokenText.totalPaddingTop + layout.getLineBottom(line)
+    spokenText.requestRectangleOnScreen(Rect(0, top, spokenText.width, bottom))
   }
 
   private suspend fun checkFeatureStatusAndDownload(voiceInfo: VoiceInfo) {
@@ -534,8 +592,8 @@ class TextToSpeechActivity : ComponentActivity() {
               .show()
             statusText.text = getString(R.string.text_earcon_error, response.errorCode)
           }
-          // Earcons have no text, so word ranges (in newer SDKs) never arrive here.
-          else -> {}
+          // Earcons have no text, so they never report a range.
+          is SpeechSynthesizerResponse.RangeStart -> {}
         }
       }
     }

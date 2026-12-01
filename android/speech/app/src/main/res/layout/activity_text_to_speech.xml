@@ -95,12 +95,40 @@
             android:text="@string/button_stop" />
     </LinearLayout>
 
-    <!-- Takes the remaining space so the status line stays at the bottom. -->
-    <Space
-        android:id="@+id/content_spacer"
+    <!-- Takes the remaining space so the status line stays at the bottom. Scrolls when the spoken
+         text is long, following the highlighted word. -->
+    <ScrollView
+        android:id="@+id/spoken_text_scroll"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:layout_width="match_parent" />
+        android:layout_width="match_parent"
+        android:paddingHorizontal="20dp">
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/spoken_text_card"
+            android:layout_height="wrap_content"
+            android:layout_marginVertical="8dp"
+            android:layout_width="match_parent"
+            android:visibility="gone">
+            <LinearLayout
+                android:layout_height="wrap_content"
+                android:layout_width="match_parent"
+                android:orientation="vertical"
+                android:padding="16dp">
+                <TextView
+                    android:layout_height="wrap_content"
+                    android:layout_width="match_parent"
+                    android:text="@string/label_now_speaking"
+                    android:textAppearance="?attr/textAppearanceCaption" />
+                <!-- Text being spoken; the current word is highlighted as playback reaches it. -->
+                <TextView
+                    android:id="@+id/spoken_text"
+                    android:layout_height="wrap_content"
+                    android:layout_width="match_parent"
+                    android:paddingTop="4dp"
+                    android:textSize="20sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+    </ScrollView>
 
     <!-- Status and download progress -->
     <LinearLayout
